@@ -13,13 +13,15 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { describe, test } from "node:test";
 import { parse } from "yaml";
+// This fixture relies on assetFiles matching the action revision pinned by the workflow.
+import { assetFiles } from "../actions/github-release/github-release.mjs";
 
 const root = new URL("../", import.meta.url);
 const text = (forge, file) => readFileSync(new URL(`${forge}/workflows/${file}`, root), "utf8");
@@ -150,10 +152,167 @@ test("release: the script names, the asset guard and the release asset list", ()
         "${{ steps.assets.outputs.checksum }}",
         "build/dist/icons.zip",
         "build/dist/images.zip",
+        "build/dist/*.info",
+        "build/dist/dir",
         "${{ steps.books.outputs.files }}",
     ]);
     assert.equal(b.get("The assets exist").id, "assets");
     assert.equal(b.get("Create GitHub Release").uses, "HeroicLands/.github/actions/github-release@ee497e9ee62ed234fd83797621ce910bc94bf29d");
+});
+
+test("release: optional Info files travel with the existing assets", () => {
+    const workflow = load(GITEA, "release-foundry-package.yml");
+    const job = workflow.jobs.release;
+    assert.equal(job["runs-on"], "ubuntu-latest");
+    const steps = stepsByName(workflow, "release");
+    assert.ok(
+        job.steps.indexOf(steps.get("Build the package")) <
+            job.steps.indexOf(steps.get("Package the release")),
+    );
+    const dir = mkdtempSync(join(tmpdir(), "release-info-"));
+    try {
+        const dist = join(dir, "build/dist");
+        mkdirSync(dist, { recursive: true });
+        const put = (name) => writeFileSync(join(dist, name), name);
+        const existing = [
+            "module.zip",
+            "module.json",
+            "content.jsonl",
+            "content.jsonl.sha256",
+            "icons.zip",
+            "images.zip",
+            "book.pdf",
+        ];
+        for (const name of [...existing, "manual.texi", "report.txt"]) put(name);
+        const patterns = steps
+            .get("Create GitHub Release")
+            .with.files.replaceAll("${{ inputs.package-kind }}", "module")
+            .replace(
+                "${{ steps.assets.outputs.checksum }}",
+                "build/dist/content.jsonl.sha256",
+            )
+            .replace("${{ steps.books.outputs.files }}", "build/dist/book.pdf")
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) => join(dir, line))
+            .join("\n");
+        const names = () =>
+            assetFiles(patterns)
+                .map((asset) => asset.name)
+                .sort();
+        assert.deepEqual(names(), [...existing].sort());
+        put("manual.info");
+        put("dir");
+        assert.deepEqual(names(), [...existing, "manual.info", "dir"].sort());
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("release: declared Info assets are listed and required before publication", () => {
+    const steps = stepsByName(
+        load(GITEA, "release-foundry-package.yml"),
+        "release",
+    );
+    const dir = mkdtempSync(join(tmpdir(), "release-info-guard-"));
+    try {
+        const moduleDir = join(dir, "node_modules/@heroiclands/package-build");
+        const dist = join(dir, "build/dist");
+        const bin = join(dir, "bin");
+        mkdirSync(moduleDir, { recursive: true });
+        mkdirSync(dist, { recursive: true });
+        mkdirSync(bin, { recursive: true });
+        writeFileSync(
+            join(moduleDir, "package.json"),
+            JSON.stringify({
+                type: "module",
+                exports: {
+                    "./engine/pack-config": "./pack.mjs",
+                    "./config": "./config.mjs",
+                },
+            }),
+        );
+        writeFileSync(
+            join(moduleDir, "pack.mjs"),
+            "export const loadPackConfig = () => ({});\n",
+        );
+        writeFileSync(
+            join(moduleDir, "config.mjs"),
+            "export const resolvePackageBuildConfig = () => ({ texinfo: Array(Number(process.env.MANUAL_COUNT)) });\n",
+        );
+        const npx = join(bin, "npx");
+        writeFileSync(
+            npx,
+            '#!/bin/sh\nprintf "%s" "$INVENTORY"\nexit "${LIST_STATUS:-0}"\n',
+        );
+        chmodSync(npx, 0o755);
+        const output = join(dir, "output");
+        const env = {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            KIND: "module",
+            GITHUB_OUTPUT: output,
+        };
+        const run = (step, extra = {}) =>
+            spawnSync("bash", ["-eo", "pipefail", "-c", step.run], {
+                cwd: dir,
+                env: { ...env, ...extra },
+                encoding: "utf8",
+            });
+        const list = steps.get("List the declared Info manuals");
+        const guard = steps.get("The assets exist");
+        writeFileSync(join(dist, "module.zip"), "zip");
+        writeFileSync(join(dist, "module.json"), "{}");
+        writeFileSync(join(dir, "build/books.json"), "[]");
+        writeFileSync(output, "");
+        assert.equal(run(list, { MANUAL_COUNT: "0", LIST_STATUS: "1" }).status, 0);
+        assert.deepEqual(
+            JSON.parse(readFileSync(join(dir, "build/info-assets.json"), "utf8")),
+            [],
+        );
+        assert.equal(run(guard).status, 0);
+        rmSync(join(dir, "build/info-assets.json"));
+        assert.notEqual(run(guard).status, 0);
+        writeFileSync(join(dir, "build/info-assets.json"), "{");
+        assert.notEqual(run(guard).status, 0);
+        assert.notEqual(
+            run(list, { MANUAL_COUNT: "1", LIST_STATUS: "1" }).status,
+            0,
+        );
+        for (const inventory of [
+            "bad",
+            "[]",
+            '["dir"]',
+            '["dir","../bad.info"]',
+            JSON.stringify(["dir", "bad\\path.info"]),
+            JSON.stringify(["dir", "café guide.info"]),
+            JSON.stringify(["dir", "bad\nname.info"]),
+            JSON.stringify(["dir", "bad\u0000name.info"]),
+            '["dir","a.info","a.info"]',
+            '["dir","a.texi"]',
+        ]) {
+            assert.notEqual(
+                run(list, { MANUAL_COUNT: "1", INVENTORY: inventory }).status,
+                0,
+                inventory,
+            );
+        }
+        const listed = run(list, {
+            MANUAL_COUNT: "2",
+            INVENTORY: '["first.info","second.info","dir"]',
+        });
+        assert.equal(listed.status, 0, listed.stderr);
+        assert.notEqual(run(guard).status, 0);
+        for (const name of ["first.info", "second.info", "dir"])
+            writeFileSync(join(dist, name), name);
+        writeFileSync(join(dist, "second.info"), "");
+        assert.notEqual(run(guard).status, 0);
+        writeFileSync(join(dist, "second.info"), "manual");
+        assert.equal(run(guard).status, 0);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test("release: an advertised index accepts a legacy producer and checks its optional checksum", () => {
@@ -168,6 +327,7 @@ test("release: an advertised index accepts a legacy producer and checks its opti
         put("module.json", JSON.stringify({ flags: { metadataUrl: "https://example.test/content.jsonl" } }));
         put("content.jsonl", bytes);
         writeFileSync(join(dir, "build/books.json"), "[]");
+        writeFileSync(join(dir, "build/info-assets.json"), "[]");
         const output = join(dir, "output");
         const check = () => {
             writeFileSync(output, "");

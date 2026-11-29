@@ -610,6 +610,41 @@ jobs:
                       echo 'BOOKS_EOF'
                   } >> "$GITHUB_OUTPUT"
 
+            - name: List the declared Info manuals
+              if: steps.decide.outputs.release == 'true'
+              run: |
+                  mkdir -p build
+                  node --input-type=module <<'NODE'
+                  import { writeFileSync } from "node:fs";
+                  import { spawnSync } from "node:child_process";
+                  import { loadPackConfig } from "@heroiclands/package-build/engine/pack-config";
+                  import { resolvePackageBuildConfig } from "@heroiclands/package-build/config";
+
+                  const count = resolvePackageBuildConfig(loadPackConfig()).texinfo.length;
+                  let assets = [];
+                  if (count) {
+                          const result = spawnSync("npx", ["--no-install", "package-build", "docs", "info", "--list"], { encoding: "utf8" });
+                          if (result.error || result.status !== 0) {
+                                  console.error("::error::package-build cannot list declared Info assets; install a version supporting docs info --list.");
+                                  process.exit(1);
+                          }
+                          try {
+                                  assets = JSON.parse(result.stdout);
+                          } catch {
+                                  console.error("::error::package-build returned an invalid Info asset list.");
+                                  process.exit(1);
+                          }
+                          if (!Array.isArray(assets) || assets.length !== count + 1 ||
+                                  new Set(assets).size !== assets.length || !assets.includes("dir") ||
+                                  assets.some((name) => typeof name !== "string" ||
+                                          (name !== "dir" && !/^[A-Za-z0-9._+-]+\.info$/.test(name)))) {
+                                  console.error("::error::Info asset names must use letters, digits, dots, underscores, plus signs or hyphens and end in .info; the list must include dir once.");
+                                  process.exit(1);
+                          }
+                  }
+                  writeFileSync("build/info-assets.json", JSON.stringify(assets));
+                  NODE
+
             # Written to a file rather than a step output: a version's section
             # can be very large when many changesets have accumulated between
             # releases, and passing that much text through an action input
@@ -698,6 +733,18 @@ jobs:
                       book_assets+=("$book")
                   done < <(jq -r '.[].file' build/books.json)
 
+                  if ! jq -r 'if type == "array" and all(.[]; type == "string" and (contains("/") or contains("\\") or contains("\u0000") or contains("\r") or contains("\n") | not)) then .[] else error("invalid Info asset list") end' build/info-assets.json > build/info-assets.txt; then
+                      echo "::error::The Info asset list is missing or invalid."
+                      exit 1
+                  fi
+                  while IFS= read -r name; do
+                      asset="build/dist/$name"
+                      if [ ! -s "$asset" ]; then
+                          echo "::error::$asset is a declared Info asset but is missing or empty after npm run build:pack-release."
+                          missing=1
+                      fi
+                  done < build/info-assets.txt
+
                   [ "$missing" -eq 0 ] || exit 1
                   printf 'checksum=%s\n' "$checksum_asset" >> "$GITHUB_OUTPUT"
                   ls -l "build/dist/$KIND.zip" "build/dist/$KIND.json" ${index_asset:+"$index_asset"} ${checksum_asset:+"$checksum_asset"} ${book_assets[@]+"${book_assets[@]}"}
@@ -725,7 +772,7 @@ jobs:
             #
             # The books attached are exactly those the "List the declared
             # books" step names. A glob that matches nothing is not an error, so
-            # a package that builds no content index or pictures releases unchanged.
+            # a package that builds no content index, pictures or Info manuals releases unchanged.
             - name: Create GitHub Release
               if: steps.decide.outputs.release == 'true'
               uses: HeroicLands/.github/actions/github-release@ee497e9ee62ed234fd83797621ce910bc94bf29d
@@ -744,6 +791,8 @@ jobs:
                       ${{ steps.assets.outputs.checksum }}
                       build/dist/icons.zip
                       build/dist/images.zip
+                      build/dist/*.info
+                      build/dist/dir
                       ${{ steps.books.outputs.files }}
 
             # The escape hatch, run only after the Release exists. One npm

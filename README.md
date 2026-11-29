@@ -435,6 +435,17 @@ The workflow publishes assets to GitHub Releases. Verified remote downloads
 use the digest GitHub supplies for each release asset; they do not require a
 separate checksum file.
 
+Generated Info manuals (`*.info`) and their `dir`
+index in `build/dist` are optional sibling release assets. Texinfo sources and
+conversion reports are not release assets. The Foundry ZIP contains the package,
+not these manual files. The release job runs on the `ubuntu-latest` host runner,
+which supplies GNU Texinfo 7 or later, including `makeinfo` and `install-info`,
+for packages that declare manuals. Packages without manuals need no Info files.
+The asset guard requires each declared manual and its `dir` index to exist and
+be non-empty. A package declaring manuals needs a package-build version that
+supports `docs info --list`. Manual release asset names use letters, digits,
+periods, underscores, plus signs and hyphens.
+
 `build:pack-release` is fixed rather than an input because all six callers
 spell it the same way. An input for an axis nothing varies on is not
 flexibility; it is a knob that invites divergence, which is the disease being
@@ -712,6 +723,7 @@ the GitHub copy above. The release sequence:
 4. **Build and package.** The same two npm scripts and the same asset guard.
    When the books were built by the `book` job, packaging runs with
    `--no-pdf` and the PDFs are downloaded into `build/dist` before the guard.
+   Generated Info manuals and their `dir` index are included as sibling assets.
 5. **Tag.** The job pushes `v<version>` to the forge with the bot's token. A
    resumed run skips this step.
 6. **GitHub Release.** `actions/github-release` waits for the push mirror to
