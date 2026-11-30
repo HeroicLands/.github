@@ -176,6 +176,22 @@ export function extraHeaderResets(listing) {
     return [...keys].flatMap((key) => ["-c", `${key}=`]);
 }
 
+/** Retry a temporary forge merge-readiness response with bounded delays. */
+export async function scheduleWithRetry(schedule, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+    const temporary = (result) =>
+        result.status === 405 && (result.json?.message ?? result.text.trim()) === "Please try again later";
+    let result = await schedule();
+    if (result.status === 405 && (result.text.trim() === "" ||
+        (typeof result.json?.message === "string" && result.json.message.trim() === "")))
+        result = await schedule();
+    for (const delay of [1000, 2000, 4000]) {
+        if (!temporary(result)) return { result, exhausted: false };
+        await wait(delay);
+        result = await schedule();
+    }
+    return { result, exhausted: temporary(result) };
+}
+
 /** Write a step output, when the runner provides somewhere to write it. */
 function output(name, value) {
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
@@ -433,13 +449,12 @@ export async function main(env = process.env) {
             { Do: "squash", merge_when_checks_succeed: true },
             { accept: [405, 409] },
         );
-    let merge = await schedule();
-    if (merge.status === 405 && !/already scheduled/i.test(merge.text)) merge = await schedule();
+    const { result: merge, exhausted } = await scheduleWithRetry(schedule);
     if (merge.status === 405 || merge.status === 409) {
         if (!/already scheduled/i.test(merge.text)) {
             throw new Finding(
                 `repos/${repo}/pulls/${number}/merge`,
-                `POST answered ${merge.status}: ${merge.text.trim()}`,
+                `POST answered ${merge.status}: ${merge.text.trim()}${exhausted ? "; the forge still reports the pull request as not mergeable (checking, conflicted, or a check error); rerun the version workflow to regenerate the branch when its base has changed" : ""}`,
             );
         }
         console.log(`version-pr: the squash merge of #${number} was already scheduled.`);

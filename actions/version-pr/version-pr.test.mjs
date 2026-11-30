@@ -15,6 +15,7 @@ import {
     nextPage,
     pendingChangesets,
     pullBody,
+    scheduleWithRetry,
 } from "./version-pr.mjs";
 
 const action = new URL("./version-pr.mjs", import.meta.url).pathname;
@@ -125,6 +126,7 @@ async function gitea({ pulls = [], fail = {}, merge = { status: 201, body: "" } 
         if (one && one[2] && req.method === "POST") {
             // `merge` is one answer for every call, or a list answered in turn.
             const m = Array.isArray(merge) ? merge.shift() ?? { status: 201, body: "" } : merge;
+            if (m.body === null) { res.writeHead(m.status); return res.end(); }
             return send(m.status, m.status === 201 ? undefined : { message: m.body });
         }
         send(404, { message: "not found" });
@@ -323,9 +325,49 @@ test("for a ready pull request, an already-scheduled merge is success; any other
     const already = await run(checkout().work, await gitea({ pulls: [{ number: 100, title: "chore(release): version packages", body: "old" }], merge: { status: 405, body: "pull request is already scheduled to auto merge when checks succeed [pull_id: 100]" } }));
     assert.equal(already.status, 0, already.stderr);
     assert.match(already.stdout, /already scheduled/);
-    const refused = await run(checkout().work, await gitea({ pulls: [{ number: 100, title: "chore(release): version packages", body: "old" }], merge: { status: 405, body: "Please try again later" } }));
+    const denied = await gitea({ pulls: [{ number: 100, title: "chore(release): version packages", body: "old" }], merge: { status: 405, body: "merge prohibited" } });
+    const refused = await run(checkout().work, denied);
     assert.equal(refused.status, 1);
-    assert.match(refused.stderr, new RegExp(`^repos/${REPO}/pulls/100/merge: error: POST answered 405: .*try again later`, "m"));
+    assert.match(refused.stderr, new RegExp(`^repos/${REPO}/pulls/100/merge: error: POST answered 405: .*merge prohibited`, "m"));
+    assert.equal(denied.requests.filter((request) => request.key.endsWith("/100/merge")).length, 1);
+});
+
+test("temporary merge readiness retries are bounded and preserve other responses", async () => {
+    const temporary = { status: 405, json: { message: "Please try again later" }, text: '{"message":"Please try again later"}' };
+    const ready = { status: 201, text: "" };
+    const scheduled = { status: 409, text: "already scheduled" };
+    const unrelated = { status: 409, text: "merge prohibited" };
+    async function attempt(responses) {
+        const delays = [];
+        let calls = 0;
+        const out = await scheduleWithRetry(async () => { calls++; return responses.shift(); }, async (ms) => { delays.push(ms); });
+        return { ...out, delays, calls };
+    }
+    assert.deepEqual(await attempt([temporary, temporary, ready]), { result: ready, exhausted: false, delays: [1000, 2000], calls: 3 });
+    assert.deepEqual(await attempt([temporary, scheduled]), { result: scheduled, exhausted: false, delays: [1000], calls: 2 });
+    assert.deepEqual(await attempt([temporary, temporary, temporary, temporary]), { result: temporary, exhausted: true, delays: [1000, 2000, 4000], calls: 4 });
+    assert.deepEqual(await attempt([unrelated]), { result: unrelated, exhausted: false, delays: [], calls: 1 });
+    assert.deepEqual(await attempt([temporary, unrelated]), { result: unrelated, exhausted: false, delays: [1000], calls: 2 });
+    const other405 = { status: 405, json: { message: "Please try again later for another reason" }, text: "other refusal" };
+    assert.deepEqual(await attempt([other405]), { result: other405, exhausted: false, delays: [], calls: 1 });
+    const empty = { status: 405, text: "" };
+    assert.deepEqual(await attempt([empty, ready]), { result: ready, exhausted: false, delays: [], calls: 2 });
+    const jsonEmpty = { status: 405, json: { message: "" }, text: '{"message":""}' };
+    assert.deepEqual(await attempt([jsonEmpty, ready]), { result: ready, exhausted: false, delays: [], calls: 2 });
+});
+
+test("a temporary forge refusal retries the real merge request and reports exhaustion", async () => {
+    const pull = { number: 100, title: "chore(release): version packages", body: "old" };
+    const temporary = { status: 405, body: "Please try again later" };
+    const retry = await gitea({ pulls: [pull], merge: [temporary, { status: 201, body: "" }] });
+    const accepted = await run(checkout().work, retry);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(retry.requests.filter((request) => request.key.endsWith("/100/merge")).length, 2);
+    const blocked = await gitea({ pulls: [pull], merge: temporary });
+    const failed = await run(checkout().work, blocked);
+    assert.equal(failed.status, 1);
+    assert.equal(blocked.requests.filter((request) => request.key.endsWith("/100/merge")).length, 4);
+    assert.match(failed.stderr, /POST answered 405: .*Please try again later.*not mergeable.*conflicted.*check error.*rerun the version workflow.*regenerate the branch/);
 });
 
 test("a re-run on the same base pushes nothing and keeps an edit made to the release note", async () => {
@@ -381,15 +423,15 @@ test("a new commit on the base regenerates the branch from scratch", async () =>
 });
 
 test("for a ready pull request, a bare 405 is asked once more, and a schedule or an already-scheduled answer then succeeds", async () => {
-    const scheduled = await run(checkout().work, await gitea({ pulls: [{ number: 100, title: "chore(release): version packages", body: "old" }], merge: [{ status: 405, body: "" }, { status: 201, body: "" }] }));
-    assert.equal(scheduled.status, 0, scheduled.stderr);
-    assert.match(scheduled.stdout, /scheduled the squash merge/);
-    const already = await run(
-        checkout().work,
-        await gitea({ pulls: [{ number: 100, title: "chore(release): version packages", body: "old" }], merge: [{ status: 405, body: "" }, { status: 409, body: "pull request is already scheduled to auto merge when checks succeed [pull_id: 100]" }] }),
-    );
-    assert.equal(already.status, 0, already.stderr);
-    assert.match(already.stdout, /already scheduled/);
+    for (const body of [null, ""]) {
+        for (const response of [{ status: 201, body: "" }, { status: 409, body: "pull request is already scheduled to auto merge when checks succeed [pull_id: 100]" }]) {
+            const forge = await gitea({ pulls: [{ number: 100, title: "chore(release): version packages", body: "old" }], merge: [{ status: 405, body }, response] });
+            const result = await run(checkout().work, forge);
+            assert.equal(result.status, 0, result.stderr);
+            assert.match(result.stdout, response.status === 201 ? /scheduled the squash merge/ : /already scheduled/);
+            assert.equal(forge.requests.filter((request) => request.key.endsWith("/100/merge")).length, 2);
+        }
+    }
 });
 
 test("the script runs when reached through a symlinked directory", () => {

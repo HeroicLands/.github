@@ -1329,9 +1329,12 @@ runs exactly when a version bump has just merged.
    includes every one this run just opened, is held: no merge is scheduled, and
    the run ends. For a ready pull request the squash merge is scheduled with
    `{"Do": "squash", "merge_when_checks_succeed": true}`. Gitea answers 201
-   when it schedules and 405 when a merge is already scheduled; both are
-   success. The pull request then merges by itself once branch protection's
-   approval and required checks both hold.
+   when it schedules, and an already-scheduled response is also success. A
+   405 saying `Please try again later` is retried after bounded delays. It can
+   mean the forge is still checking, the pull request is conflicted, or its
+   patch check failed. If it remains not mergeable, the action fails; rerunning
+   the version workflow regenerates the branch when the base has changed. The
+   pull request merges once branch protection's approval and required checks hold.
 
 **A re-run keeps the reviewed branch.** When the remote release branch already
 starts with this exact version commit (same parent, same tree), nothing is
