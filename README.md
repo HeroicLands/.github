@@ -1324,7 +1324,11 @@ runs exactly when a version bump has just merged.
    `WIP: chore(release): version packages`. A pull request from a fork's
    branch of the same name is not it. The body is
    `Merging this pull request releases v<version>.` followed by that version's
-   CHANGELOG section, taken by the same rule the release step uses.
+   CHANGELOG section, taken by the same rule the release step uses. The pull
+   request's only assignee is `toastygm`: it is set when the pull request
+   opens (through the issue endpoint when the pull request endpoint leaves it
+   unset) and reset on every run that finds any other assignee, so a release
+   pull request is never unassigned or held by anyone else.
 6. **Merge.** A pull request whose title starts with `WIP:` or `[WIP]`, which
    includes every one this run just opened, is held: no merge is scheduled, and
    the run ends. For a ready pull request the squash merge is scheduled with

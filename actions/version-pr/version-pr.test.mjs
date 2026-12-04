@@ -89,7 +89,7 @@ function checkout({ commit = false, mode, changesets = { "brave-owls": "Maps loa
  * recorded one; lists page at 50 with a `Link` to a host this run cannot reach,
  * so following the link rather than its page number fails the test.
  */
-async function gitea({ pulls = [], fail = {}, merge = { status: 201, body: "" } } = {}) {
+async function gitea({ pulls = [], fail = {}, merge = { status: 201, body: "" }, ignoreAssignees = false } = {}) {
     const state = { pulls: pulls.map((p) => pullFrom(p)), requests: [], next: 100 };
     const server = createServer(async (req, res) => {
         let body = "";
@@ -114,13 +114,22 @@ async function gitea({ pulls = [], fail = {}, merge = { status: 201, body: "" } 
         }
         if (key === `POST ${base}`) {
             const pr = pullFrom({ number: state.next++, ...JSON.parse(body) });
+            if (ignoreAssignees) pr.assignees = [];
             state.pulls.push(pr);
+            return send(201, pr);
+        }
+        const issue = new RegExp(`^/api/v1/repos/${REPO}/issues/(\\d+)$`).exec(url.pathname);
+        if (issue && req.method === "PATCH") {
+            const pr = state.pulls.find((p) => p.number === Number(issue[1]));
+            pr.assignees = JSON.parse(body).assignees.map((login) => ({ login }));
             return send(201, pr);
         }
         const one = new RegExp(`^${base}/(\\d+)(/merge)?$`).exec(url.pathname);
         if (one && req.method === "PATCH") {
             const pr = state.pulls.find((p) => p.number === Number(one[1]));
-            Object.assign(pr, JSON.parse(body));
+            const patch = JSON.parse(body);
+            if (patch.assignees) patch.assignees = patch.assignees.map((login) => ({ login }));
+            Object.assign(pr, patch);
             return send(201, pr);
         }
         if (one && one[2] && req.method === "POST") {
@@ -138,9 +147,10 @@ async function gitea({ pulls = [], fail = {}, merge = { status: 201, body: "" } 
 }
 
 /** A pull request object shaped like the recorded one. */
-function pullFrom({ number, head = "changeset-release/main", base = "main", title = "x", body = "", fork }) {
+function pullFrom({ number, head = "changeset-release/main", base = "main", title = "x", body = "", fork, assignees = [] }) {
     const pr = structuredClone(fixture("gitea-pull.json"));
     Object.assign(pr, { number, id: number, title, body, state: "open", merged: false });
+    pr.assignees = assignees.map((login) => ({ login }));
     pr.head.ref = head;
     pr.base.ref = base;
     if (fork) pr.head.repo.full_name = fork;
@@ -247,7 +257,7 @@ test("a version script that does not commit ends as one commit on the base, and 
     ]);
     assert.ok(forge.requests.every((r) => r.auth === "token bot-token"));
     const opened = forge.requests[2].body;
-    assert.deepEqual({ ...opened, body: undefined }, { head: "changeset-release/main", base: "main", title: "WIP: chore(release): version packages", body: undefined });
+    assert.deepEqual({ ...opened, body: undefined }, { head: "changeset-release/main", base: "main", title: "WIP: chore(release): version packages", body: undefined, assignees: ["toastygm"] });
     assert.equal(opened.body, "Merging this pull request releases v0.1.0.\n\n### Minor Changes\n\n- Maps load faster.\n");
 });
 
@@ -286,6 +296,64 @@ test("a held release pull request is regenerated with its WIP: prefix and no sch
     assert.equal(patch.body.title, "WIP: chore(release): version packages");
     assert.match(patch.body.body, /^Merging this pull request releases v0\.1\.0\./);
     assert.ok(!forge.requests.some((r) => r.key === `POST /api/v1/repos/${REPO}/pulls/61/merge`));
+});
+
+test("a new pull request is assigned to toastygm alone", async () => {
+    const { work } = checkout();
+    const forge = await gitea();
+    assert.equal((await run(work, forge)).status, 0);
+    const opened = forge.requests.find((r) => r.key === `POST /api/v1/repos/${REPO}/pulls`);
+    assert.deepEqual(opened.body.assignees, ["toastygm"]);
+    assert.ok(!forge.requests.some((r) => r.key.includes("/issues/")));
+});
+
+test("a forge that ignores assignees on open gets them set through the issue", async () => {
+    const { work } = checkout();
+    const forge = await gitea({ ignoreAssignees: true });
+    assert.equal((await run(work, forge)).status, 0);
+    const patch = forge.requests.find((r) => r.key === `PATCH /api/v1/repos/${REPO}/issues/100`);
+    assert.deepEqual(patch.body, { assignees: ["toastygm"] });
+});
+
+test("an update resets a different assignee to toastygm", async () => {
+    const { work } = checkout();
+    const forge = await gitea({ pulls: [{ number: 62, title: "WIP: chore(release): version packages", body: "old", assignees: ["someone"] }] });
+    assert.equal((await run(work, forge)).status, 0);
+    const patch = forge.requests.find((r) => r.key === `PATCH /api/v1/repos/${REPO}/pulls/62`);
+    assert.deepEqual(patch.body.assignees, ["toastygm"]);
+});
+
+test("an update that is otherwise current still resets an extra or missing assignee", async () => {
+    const { work } = checkout();
+    const forge = await gitea();
+    assert.equal((await run(work, forge)).status, 0);
+    forge.pulls[0].assignees = [{ login: "toastygm" }, { login: "someone" }];
+    git(work, "switch", "-q", "main");
+    git(work, "reset", "-q", "--hard", "origin/main");
+    assert.equal((await run(work, forge)).status, 0);
+    const patch = forge.requests.findLast((r) => r.key === `PATCH /api/v1/repos/${REPO}/pulls/100`);
+    assert.deepEqual(patch.body.assignees, ["toastygm"]);
+});
+
+test("a second run sends no further assignment", async () => {
+    const { work } = checkout();
+    const forge = await gitea({ ignoreAssignees: true });
+    assert.equal((await run(work, forge)).status, 0);
+    const before = forge.requests.filter((r) => r.key.startsWith("PATCH") && r.body && "assignees" in r.body).length;
+    git(work, "switch", "-q", "main");
+    git(work, "reset", "-q", "--hard", "origin/main");
+    assert.equal((await run(work, forge)).status, 0);
+    const after = forge.requests.filter((r) => r.key.startsWith("PATCH") && r.body && "assignees" in r.body).length;
+    assert.equal(after, before);
+});
+
+test("an update leaves an assignee that is already toastygm alone", async () => {
+    const { work } = checkout();
+    const forge = await gitea({ pulls: [{ number: 63, title: "WIP: chore(release): version packages", body: "old", assignees: ["toastygm"] }] });
+    assert.equal((await run(work, forge)).status, 0);
+    const patch = forge.requests.find((r) => r.key === `PATCH /api/v1/repos/${REPO}/pulls/63`);
+    assert.ok(patch);
+    assert.ok(!("assignees" in patch.body));
 });
 
 test("a refused API call exits 1 with a finding naming the endpoint, the status and the body", async () => {

@@ -15,7 +15,8 @@
  * opened or updated. It opens with a `WIP:` title and no scheduled merge, so the
  * owner reads the release before making it ready; a pull request the owner has
  * made ready is scheduled to merge when its checks succeed. With none
- * pending it reports `has-changesets=false` and touches nothing.
+ * pending it reports `has-changesets=false` and touches nothing. The pull
+ * request is assigned to one account, on opening and on every update.
  *
  * The API base is `GITHUB_API_URL`, which both Gitea and GitHub set. The
  * pull request and merge endpoints are Gitea's.
@@ -34,6 +35,24 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isEntryPoint } from "../lib/entry.mjs";
+
+/** The account every Version Packages pull request is assigned to. */
+export const DEFAULT_ASSIGNEE = "toastygm";
+
+/**
+ * Whether a pull request's assignees are exactly `login`, compared without
+ * regard to case.
+ *
+ * @param {object} pull a pull request as the API returns it
+ * @param {string} login the wanted sole assignee
+ * @returns {boolean}
+ */
+export function assignedOnlyTo(pull, login) {
+    const logins = (pull.assignees ?? (pull.assignee ? [pull.assignee] : [])).map((user) =>
+        String(user?.login ?? "").toLowerCase(),
+    );
+    return logins.length === 1 && logins[0] === login.toLowerCase();
+}
 
 /** A finding, in the form an error matcher already reads. */
 export function format({ file, line, column, severity = "error", message }) {
@@ -323,6 +342,7 @@ export async function main(env = process.env) {
     const script = env.VERSION_SCRIPT || "changeset:version";
     const title = env.PR_TITLE || "chore(release): version packages";
     const message = env.COMMIT_MESSAGE || "chore(release): version packages";
+    const assignee = DEFAULT_ASSIGNEE;
     const token = env.VERSION_PR_TOKEN;
 
     if (!token) {
@@ -418,14 +438,31 @@ export async function main(env = process.env) {
         number = existing.number;
         const want = heldTitle(existing.title, title);
         held = want.held;
-        if (existing.title !== want.title || (existing.body ?? "") !== body) {
-            await api("PATCH", `/repos/${repo}/pulls/${number}`, { title: want.title, body });
+        const reassign = !assignedOnlyTo(existing, assignee);
+        if (existing.title !== want.title || (existing.body ?? "") !== body || reassign) {
+            await api("PATCH", `/repos/${repo}/pulls/${number}`, {
+                title: want.title,
+                body,
+                ...(reassign ? { assignees: [assignee] } : {}),
+            });
             console.log(`version-pr: updated pull request #${number}.`);
         } else {
             console.log(`version-pr: pull request #${number} is current.`);
         }
     } else {
-        number = (await api("POST", `/repos/${repo}/pulls`, { head: branch, base, title: `WIP: ${title}`, body })).json?.number;
+        const created = (
+            await api("POST", `/repos/${repo}/pulls`, {
+                head: branch,
+                base,
+                title: `WIP: ${title}`,
+                body,
+                assignees: [assignee],
+            })
+        ).json;
+        number = created?.number;
+        if (number && !assignedOnlyTo(created, assignee)) {
+            await api("PATCH", `/repos/${repo}/issues/${number}`, { assignees: [assignee] });
+        }
         if (!number) throw new Finding(`repos/${repo}/pulls`, "POST answered with no pull request number");
         held = true;
         console.log(`version-pr: opened pull request #${number} as work in progress.`);
