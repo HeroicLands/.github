@@ -20,6 +20,9 @@ name: Version and Release
 #     failed upload finishes the job.
 #   * The GitHub Release is made by `actions/github-release` with
 #     `GH_RELEASE_TOKEN`, once the push mirror has delivered the tag to GitHub.
+#   * Once the Release is published, `actions/stamp-release-milestone` gives
+#     its pull requests and the issues they close the milestone `v<version>`.
+#     Stamping never fails the release.
 #   * The work is three jobs, `decide`, `book` and `release`, so the books can
 #     build on the runner named by `book-runner`. The `release` job repeats the
 #     checkout and install, and its "Take the release decision" step republishes
@@ -795,11 +798,32 @@ jobs:
                       build/dist/dir
                       ${{ steps.books.outputs.files }}
 
+            # Gives the release's pull requests, and the closed issues their
+            # `Closes #N` lines name, the milestone `v<version>`, creating and
+            # closing it. It runs once the Release is published, and a resumed
+            # run repeats it harmlessly: an item that has a milestone keeps it.
+            #
+            # `RELEASE_BOT_TOKEN` writes issues and pull requests (`write:issue`
+            # on Gitea); the job token cannot, because callers grant it
+            # `contents: read`. A token the forge refuses, like every other
+            # stamping error, is a warning: the step exits 0 and
+            # `continue-on-error` keeps even a crash from failing the release.
+            # The timeout keeps a hung connection from holding back
+            # Post-release.
+            - name: Stamp the release milestone
+              if: steps.decide.outputs.release == 'true'
+              continue-on-error: true
+              timeout-minutes: 10
+              uses: HeroicLands/.github/actions/stamp-release-milestone@main
+              with:
+                  token: ${{ secrets.RELEASE_BOT_TOKEN }}
+                  tag: ${{ steps.decide.outputs.tag }}
+
             # The escape hatch, run only after the Release exists. One npm
             # script, contents unknown here — the same contract
             # deploy-package-site.yml makes with `build:site`. It runs last so
             # that a package's own follow-on work can never be the reason the
-            # Release was not cut.
+            # Release was not cut or stamped.
             #
             # `GITEA_TOKEN` is this forge's job token, with the permissions the
             # caller grants; `RELEASE_TAG` names the tag just released.

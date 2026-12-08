@@ -154,11 +154,13 @@ async function getJson(url, path, headers, options) {
  * in order of preference: the item total the forge reports, the absence of a
  * `rel="next"` link when the forge sends links, and otherwise an empty page.
  *
- * @param {ReturnType<typeof forgeOf>} forge
- * @param {string} path the endpoint, with no query string
  * Each page is retried on a transient failure (see `getJson`), so an
  * interrupted connection does not fail the read.
  *
+ * @param {ReturnType<typeof forgeOf>} forge
+ * @param {string} path the endpoint, optionally with a query string of its
+ *   own, such as `/repos/o/r/milestones?state=all`; the paging parameters are
+ *   appended to it
  * @param {string | undefined} token
  * @param {RequestOptions} [options]
  * @returns {Promise<any[]>}
@@ -167,9 +169,10 @@ async function getJson(url, path, headers, options) {
  */
 export async function readAll(forge, path, token, options = {}) {
     const items = [];
+    const joiner = path.includes("?") ? "&" : "?";
     for (let page = 1; page <= MAX_PAGES; page++) {
         const { res, body: batch } = await getJson(
-            `${forge.api}${path}?per_page=100&limit=50&page=${page}`,
+            `${forge.api}${path}${joiner}per_page=100&limit=50&page=${page}`,
             path,
             forge.headers(token),
             options,
@@ -188,10 +191,29 @@ export async function readAll(forge, path, token, options = {}) {
 }
 
 /**
+ * One object from an endpoint that answers with a single item rather than a
+ * list, retried on a transient failure (see `getJson`).
+ *
+ * @param {ReturnType<typeof forgeOf>} forge
+ * @param {string} path the endpoint, optionally with a query string
+ * @param {string | undefined} token
+ * @param {RequestOptions} [options]
+ * @returns {Promise<any>}
+ * @throws {ApiError} on a non-success status, a 404 included
+ * @throws {Error} when the endpoint stays unreachable after every attempt
+ */
+export async function readOne(forge, path, token, options = {}) {
+    const { body } = await getJson(`${forge.api}${path}`, path, forge.headers(token), options);
+    return body;
+}
+
+/**
  * One request that changes something. It is never retried, because repeating
  * it could apply the change twice.
  *
  * @param {RequestOptions} [options]
+ * @returns {Promise<any>} the response's JSON body, or `null` when it has none
+ *   or it is not JSON
  * @throws {ApiError} on a non-success status
  */
 export async function send(forge, method, path, token, body, options = {}) {
@@ -201,4 +223,16 @@ export async function send(forge, method, path, token, body, options = {}) {
         ...(body ? { body: JSON.stringify(body) } : {}),
     });
     if (!res.ok) throw new ApiError(method, path, res.status, await errorBody(res));
+    let text;
+    try {
+        text = await res.text();
+    } catch {
+        return null;
+    }
+    if (!text) return null;
+    try {
+        return JSON.parse(text);
+    } catch {
+        return null;
+    }
 }

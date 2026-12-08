@@ -365,6 +365,22 @@ test("release: the checkout takes the bot token and the whole history", () => {
     assert.equal(checkout.with["fetch-depth"], 0);
 });
 
+test("release: the published Release is stamped with its milestone, before the post-release script", () => {
+    const steps = stepsByName(load(GITEA, "release-foundry-package.yml"), "release");
+    const names = [...steps.keys()];
+    const stamp = steps.get("Stamp the release milestone");
+    assert.equal(names.indexOf("Stamp the release milestone"), names.indexOf("Create GitHub Release") + 1);
+    assert.equal(names.at(-1), "Post-release");
+    assert.equal(stamp.uses, "HeroicLands/.github/actions/stamp-release-milestone@main");
+    assert.equal(expression(stamp.if), "steps.decide.outputs.release == 'true'");
+    assert.equal(stamp["continue-on-error"], true);
+    assert.equal(stamp["timeout-minutes"], 10, "a hung connection cannot hold back Post-release");
+    assert.deepEqual(stamp.with, {
+        token: "${{ secrets.RELEASE_BOT_TOKEN }}",
+        tag: "${{ steps.decide.outputs.tag }}",
+    });
+});
+
 test("release: the decision carries the resume block, the already-released guard and the tag", () => {
     const run = stepsByName(load(GITEA, "release-foundry-package.yml"), "decide").get("Decide whether to release").run;
     assert.match(run, /# RESUME-BEGIN/);
@@ -492,6 +508,7 @@ describe("release-npm-package.yml", () => {
             "Install dependencies",
             "Create or update the Version Packages PR",
             "Tag the version commit",
+            "Stamp the release milestone",
         ]);
         const versionPr = steps.get("Create or update the Version Packages PR");
         assert.equal(versionPr.uses, "HeroicLands/.github/actions/version-pr@main");
@@ -502,6 +519,18 @@ describe("release-npm-package.yml", () => {
         assert.equal(tag.id, "tag");
         assert.equal(expression(tag.if), "steps.changesets.outputs['has-changesets'] == 'false'");
         assert.equal(steps.get("Install dependencies").run, "npm ci");
+    });
+
+    test("it stamps the release milestone only when it pushed the tag, and never fails on it", () => {
+        const stamp = steps.get("Stamp the release milestone");
+        assert.equal(stamp.uses, "HeroicLands/.github/actions/stamp-release-milestone@main");
+        assert.equal(expression(stamp.if), "steps.tag.outputs.pushed == 'true'");
+        assert.equal(stamp["continue-on-error"], true);
+        assert.equal(stamp["timeout-minutes"], 10);
+        assert.deepEqual(stamp.with, {
+            token: "${{ secrets.RELEASE_BOT_TOKEN }}",
+            tag: "${{ steps.tag.outputs.tag }}",
+        });
     });
 
     test("the checkout takes the bot token and the whole history", () => {
@@ -524,6 +553,43 @@ describe("release-npm-package.yml", () => {
                 assert.equal(expression(body), `github.server_url != ${HOST} && vars.HL_RELEASE_ENABLED == 'true'`);
             }
         }
+    });
+});
+
+describe("stamp-release-milestones.yml", () => {
+    const file = "stamp-release-milestones.yml";
+    const workflow = load(GITEA, file);
+    const steps = stepsByName(workflow, "stamp");
+
+    test("it is only called, on Gitea, with the bot token as its one secret", () => {
+        assert.deepEqual(Object.keys(workflow.on), ["workflow_call"]);
+        assert.deepEqual(Object.keys(workflow.jobs), ["stamp"]);
+        assert.equal(expression(workflow.jobs.stamp.if), `github.server_url != ${HOST}`);
+        assert.deepEqual(Object.keys(workflow.on.workflow_call.secrets), ["RELEASE_BOT_TOKEN"]);
+        const used = new Set([...text(GITEA, file).matchAll(/secrets\.([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]));
+        assert.deepEqual([...used], ["RELEASE_BOT_TOKEN"]);
+    });
+
+    test("a dry run is the default and a backfill is opt-in", () => {
+        const inputs = workflow.on.workflow_call.inputs;
+        assert.deepEqual(inputs["dry-run"], { ...inputs["dry-run"], type: "boolean", default: true });
+        assert.deepEqual(inputs.backfill, { ...inputs.backfill, type: "boolean", default: false });
+        assert.equal(inputs.tag.default, "");
+    });
+
+    test("it checks out the whole history and passes every input to the action", () => {
+        const checkout = steps.get("Checkout the history");
+        assert.equal(checkout.with.token, "${{ secrets.RELEASE_BOT_TOKEN }}");
+        assert.equal(checkout.with["fetch-depth"], 0);
+        const stamp = steps.get("Stamp the release milestones");
+        assert.equal(stamp.uses, "HeroicLands/.github/actions/stamp-release-milestone@main");
+        assert.equal(stamp["continue-on-error"], true);
+        assert.deepEqual(stamp.with, {
+            token: "${{ secrets.RELEASE_BOT_TOKEN }}",
+            tag: "${{ inputs.tag }}",
+            "dry-run": "${{ inputs.dry-run }}",
+            backfill: "${{ inputs.backfill }}",
+        });
     });
 });
 

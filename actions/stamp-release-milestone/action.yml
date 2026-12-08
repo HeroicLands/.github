@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Stamp the release milestone
+description: >-
+  Give a release's pull requests, and the closed issues their bodies close with
+  a line reading exactly "Closes #N", a milestone named after the release tag.
+  The pull requests are the squash-merge commits ending in "(#N)" on the
+  first-parent history since the previous version tag, or since the root for a
+  first release; Version Packages commits are skipped. A number counts only
+  when the forge reports pull request N merged with that commit as its merge
+  commit, so a number carried over from another forge is listed as not stamped.
+  The milestone is created
+  when missing and closed afterwards. An item that already has a milestone keeps
+  it, so a second run changes nothing. Every error is a warning and the step
+  exits 0, so stamping never fails a release. Needs a checkout with the whole
+  history. Uses the forge API at the runner's GITHUB_API_URL, and tells GitHub
+  from Gitea by GITHUB_SERVER_URL; without it nothing is written.
+
+inputs:
+  token:
+    description: >-
+      A forge token that can write issues and pull requests on the repository:
+      on Gitea a personal access token with write:issue, held by a user with
+      write access. A token the forge refuses is reported as a warning and
+      nothing is stamped.
+    required: true
+  tag:
+    description: The release tag, v<X.Y.Z>. Ignored when backfill is true.
+    required: false
+    default: ""
+  repository:
+    description: The repository as owner/repo. Empty means the workflow's own.
+    required: false
+    default: ""
+  dry-run:
+    description: The literal true reads the forge, reports what it would stamp and writes nothing.
+    required: false
+    default: "false"
+  backfill:
+    description: >-
+      The literal true stamps every version tag in the checkout, oldest first,
+      each with the pull requests since the tag before it.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Stamp the release milestone
+      shell: bash
+      env:
+        STAMP_TOKEN: ${{ inputs.token }}
+        STAMP_TAG: ${{ inputs.tag }}
+        STAMP_REPOSITORY: ${{ inputs.repository }}
+        STAMP_DRY_RUN: ${{ inputs.dry-run }}
+        STAMP_BACKFILL: ${{ inputs.backfill }}
+      run: node "$GITHUB_ACTION_PATH/stamp-release-milestone.mjs"

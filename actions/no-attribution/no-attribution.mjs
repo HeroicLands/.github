@@ -136,10 +136,12 @@ if (findings.length) {
             "pull request's title and body. For a pushed commit, consult the " +
             "maintainer about correcting its message without rewriting shared history.\n",
     );
-    process.exit(1);
+    // An exit code, not process.exit: a long report fills a piped stderr, and
+    // process.exit drops the writes still queued behind it.
+    process.exitCode = 1;
+} else {
+    console.log(
+        `no-attribution: pull request #${pr.number} is clean — title, body and ` +
+            `${commits.length} commit message(s) carry no attribution.`,
+    );
 }
-
-console.log(
-    `no-attribution: pull request #${pr.number} is clean — title, body and ` +
-        `${commits.length} commit message(s) carry no attribution.`,
-);

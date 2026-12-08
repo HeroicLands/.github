@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { ApiError, forgeOf, readAll, send } from "./forge.mjs";
+import { ApiError, forgeOf, readAll, readOne, send } from "./forge.mjs";
 import { FORGE_ENV, pagedFetch } from "./fake-forge.mjs";
 
 const realFetch = globalThis.fetch;
@@ -71,6 +71,29 @@ test("the requests go to the environment's API base", async () => {
         seen[0],
         /^http:\/\/atlas\.pupluppy\.internal:3080\/api\/v1\/repos\/o\/r\/labels\?/,
     );
+});
+
+test("a path with its own query string keeps it and gains the paging parameters", async () => {
+    const seen = [];
+    globalThis.fetch = async (url) => {
+        seen.push(new URL(url));
+        return new Response("[]");
+    };
+    await readAll(forgeOf(FORGE_ENV.gitea), "/repos/o/r/milestones?state=all", "t");
+    assert.equal(seen[0].pathname, "/api/v1/repos/o/r/milestones");
+    assert.equal(seen[0].searchParams.get("state"), "all");
+    assert.equal(seen[0].searchParams.get("page"), "1");
+    assert.equal(seen[0].searchParams.get("limit"), "50");
+});
+
+test("a single object is read from its endpoint with no paging parameters", async () => {
+    const seen = [];
+    globalThis.fetch = async (url) => {
+        seen.push(String(url));
+        return new Response(JSON.stringify({ number: 7 }));
+    };
+    assert.deepEqual(await readOne(forgeOf(FORGE_ENV.gitea), "/repos/o/r/issues/7", "t"), { number: 7 });
+    assert.deepEqual(seen, ["http://atlas.pupluppy.internal:3080/api/v1/repos/o/r/issues/7"]);
 });
 
 test("a failed page throws rather than returning a partial list", async () => {
@@ -202,6 +225,21 @@ test("a 404 is not retried", async () => {
     assert.deepEqual(waits, []);
 });
 
+test("a single read is retried on a 503 and fails at once on a 404", async () => {
+    const retried = scripted([new Response("busy", { status: 503 }), new Response('{"number":3}')]);
+    const { waits, sleep } = sleeper();
+    assert.deepEqual(await readOne(forgeOf({}), "/one", "t", { fetch: retried.fetch, sleep }), { number: 3 });
+    assert.equal(retried.calls.length, 2);
+    assert.deepEqual(waits, [250]);
+
+    const missing = scripted([new Response("missing", { status: 404 })]);
+    await assert.rejects(
+        readOne(forgeOf({}), "/one", "t", { fetch: missing.fetch, sleep }),
+        (e) => e instanceof ApiError && e.status === 404,
+    );
+    assert.equal(missing.calls.length, 1);
+});
+
 /** An error response whose body stream is interrupted when read. */
 function unreadable(status) {
     const res = new Response("", { status });
@@ -257,4 +295,13 @@ test("a POST is not retried after an interruption", async () => {
         /fetch failed/,
     );
     assert.equal(calls.length, 1);
+});
+
+test("a write answers with the response's JSON body, or null when it has none", async () => {
+    const answered = scripted([new Response(JSON.stringify({ id: 7 }))]);
+    assert.deepEqual(await send(forgeOf({}), "PATCH", "/things/7", "t", { a: 1 }, { fetch: answered.fetch }), { id: 7 });
+    const empty = scripted([new Response(null, { status: 204 })]);
+    assert.equal(await send(forgeOf({}), "DELETE", "/things/7", "t", undefined, { fetch: empty.fetch }), null);
+    const plain = scripted([new Response("done")]);
+    assert.equal(await send(forgeOf({}), "POST", "/things", "t", { a: 1 }, { fetch: plain.fetch }), null);
 });

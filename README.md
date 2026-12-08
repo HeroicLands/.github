@@ -391,8 +391,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write # push the version branch, create the tag and Release
-  pull-requests: write # open and update the Version Packages pull request
+  contents: read
 
 jobs:
   release:
@@ -590,8 +589,7 @@ does *after* the release, not how it builds.
 ```yaml
 # the five: permissions, then one line
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 jobs:
   release:
     uses: HeroicLands/.github/.gitea/workflows/release-foundry-package.yml@main
@@ -652,6 +650,7 @@ workflows or actions. The shared actions are referenced in the bare form,
 | `release-foundry-package.yml` | `release` | `github.server_url != 'https://github.com' && vars.HL_RELEASE_ENABLED == 'true'` | `RELEASE_BOT_TOKEN`, `GH_RELEASE_TOKEN` |
 | `deploy-package-site.yml` | `deploy` | `github.server_url != 'https://github.com' && vars.HL_DEPLOY_ENABLED == 'true'` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
 | `release-npm-package.yml` | `release` | `github.server_url != 'https://github.com' && vars.HL_RELEASE_ENABLED == 'true'` | `RELEASE_BOT_TOKEN` |
+| `stamp-release-milestones.yml` | `stamp` | `github.server_url != 'https://github.com'` | `RELEASE_BOT_TOKEN` |
 
 A called workflow reads the **caller's** repository variables, so a repository
 turns releasing on by setting its own `HL_RELEASE_ENABLED` to `true` and
@@ -731,12 +730,16 @@ the GitHub copy above. The release sequence:
    uploads and checks every asset, and publishes it with `prerelease` and
    `make-latest` set explicitly. `GH_RELEASE_TOKEN` is a GitHub token with
    Contents read and write; the job writes no git ref on GitHub.
-7. **Post-release.** The optional `post-release-script` runs with `GITEA_TOKEN`
+7. **Milestone.** `actions/stamp-release-milestone` gives the release's pull
+   requests, and the closed issues they close, the milestone `v<version>`,
+   with `RELEASE_BOT_TOKEN`. Its errors are warnings and never fail the release;
+   see [Release milestones](#actionsstamp-release-milestone).
+8. **Post-release.** The optional `post-release-script` runs with `GITEA_TOKEN`
    (the job token) and `RELEASE_TAG` in its environment.
 
 | Secret | |
 | --- | --- |
-| `RELEASE_BOT_TOKEN` | the release bot's personal access token on Gitea, with write access to the repository |
+| `RELEASE_BOT_TOKEN` | the release bot's personal access token on Gitea, with write access to the repository and the `write:repository` and `write:issue` scopes |
 | `GH_RELEASE_TOKEN` | a GitHub fine-grained personal access token with Contents read and write on the releasing repositories |
 
 ### Releasing an npm package from Gitea
@@ -770,8 +773,12 @@ publisher is bound to.
 2. **Tag.** With none pending, `actions/release-tag` pushes `v<version>` at the
    commit that set the version, using `RELEASE_BOT_TOKEN`. A tag that already
    exists is left where it is, so an ordinary push to `main` does nothing.
-3. **Mirror.** The push mirror carries the tag to GitHub within seconds.
-4. **Publish, on GitHub.** The package's `release.yml` runs on that tag push.
+3. **Milestone.** When this run pushed the tag,
+   `actions/stamp-release-milestone` gives the release's pull requests, and the
+   closed issues they close, the milestone `v<version>`. Its errors are
+   warnings and never fail the run.
+4. **Mirror.** The push mirror carries the tag to GitHub within seconds.
+5. **Publish, on GitHub.** The package's `release.yml` runs on that tag push.
    It refuses a tag whose commit is not on `main` or whose name is not
    `v<version>` of the tagged `package.json`, skips the publish when npm
    already has the version, and otherwise runs the tests and
@@ -837,10 +844,22 @@ GitHub-only release machinery, and that no expression builds a link from
 
 Every step output a workflow reads from a shared action is checked against that
 action's `action.yml`, and a kebab-case name must use bracket notation.
-`release-npm-package.yml` is held to its gate, to the two shared actions in
-order, to `RELEASE_BOT_TOKEN` as its only secret, and to never publishing: no
+`release-npm-package.yml` is held to its gate, to its shared actions in order,
+to `RELEASE_BOT_TOKEN` as its only secret, and to never publishing: no
 `npm publish`, `deploy:npm`, `changeset publish`, `id-token`, npm token or
 `registry-url`.
+
+The milestone stamping is held in place in both release workflows. In
+`release-foundry-package.yml` the stamp step comes straight after `Create GitHub
+Release`, runs on the same release decision, comes before `Post-release`, which
+stays the last step, and passes the bot token and the decided tag. In
+`release-npm-package.yml` it is the last step and runs only when the run pushed
+the tag, with the bot token and that tag. In both it carries
+`continue-on-error` and a `timeout-minutes` of 10.
+`stamp-release-milestones.yml` is held to being only called, on Gitea, with
+`RELEASE_BOT_TOKEN` as its one declared and used secret; to `dry-run` defaulting
+to true and `backfill` to false; and to checking out the whole history with the
+bot token and passing every input to the action.
 
 ```bash
 npm ci --prefix ci
@@ -1396,6 +1415,187 @@ that one tag to the checkout's remote, with the checkout's credentials.
    remote that cannot be read fails the run instead of reading as "untagged".
 5. **Push.** The tag is pushed straight from the commit,
    `git push origin <commit>:refs/tags/v<version>`, and nothing else is written.
+
+## `actions/stamp-release-milestone`
+
+Records which release shipped each pull request and issue. When a release is
+cut, the release workflow creates a milestone named after its tag, sets it on
+the release's pull requests and on the issues they close, and closes it. No
+person creates or sets these milestones: a pull request or issue with no
+milestone is unreleased.
+
+Both release workflows run it, `release-foundry-package.yml` once the GitHub
+Release is published and `release-npm-package.yml` once it has pushed the tag,
+so every caller gets it with no change of its own.
+
+```yaml
+# a step in the release job, after a checkout with `fetch-depth: 0`
+- name: Stamp the release milestone
+  if: steps.tag.outputs.pushed == 'true'
+  continue-on-error: true
+  uses: HeroicLands/.github/actions/stamp-release-milestone@main
+  with:
+    token: ${{ secrets.RELEASE_BOT_TOKEN }}
+    tag: ${{ steps.tag.outputs.tag }}
+```
+
+| Input | Default | |
+| --- | --- | --- |
+| `token` | required | a forge token that writes issues and pull requests |
+| `tag` | `""` | the release tag, `v<X.Y.Z>`; ignored in a backfill |
+| `repository` | `""` | `owner/repo`; empty means the workflow's own repository |
+| `dry-run` | `false` | `true` reads the forge, reports what it would stamp and writes nothing |
+| `backfill` | `false` | `true` stamps every version tag, oldest first |
+
+**What a run does.**
+
+1. **The range.** The previous tag is the highest version tag below the new
+   one, by semantic-version precedence, so `v0.10.0` follows `v0.9.2`. The
+   release's commits are `git log --first-parent <previous>..<tag>`, the
+   squash merges on the default branch. The first release of a repository has
+   no previous tag and its range starts at the root, so a repository with no
+   tags gets its first milestone on its first release.
+2. **The pull requests.** A commit whose subject ends in `(#N)` names pull
+   request N. A Version Packages commit (`chore(release): version packages`) is
+   skipped, as is a commit with no `(#N)`, such as a direct push.
+3. **The check against the forge.** The number in a subject is only a
+   candidate. The script reads `GET /repos/{owner}/{repo}/pulls/{N}` and
+   accepts the pull request only when the forge reports it merged with a
+   `merge_commit_sha` equal to the commit being examined, the squash commit.
+   Any other answer, a pull request that is open, merged as another commit or
+   missing, puts the commit in the summary under `not stamped: number does not
+   match a merged pull request`, with both commits named, and nothing it names
+   is stamped. History imported from GitHub carries GitHub's pull request
+   numbers in its subjects, and on Gitea those numbers name unrelated pull
+   requests or issues; this check keeps them out.
+4. **The issues.** Each accepted pull request's body is read from the forge. Every line
+   that reads exactly `Closes #N`, with nothing else on it, names an issue the
+   pull request delivered. The issue is stamped when it is closed; an open one
+   is skipped.
+5. **The milestone.** The milestone named after the tag, such as `v25.13.5`, is
+   created when the repository has none. It is set on each pull request and
+   closed issue that has **no** milestone, and then closed. An item that
+   already has a milestone keeps it, whatever it is. An item counts as stamped
+   only when the forge's answer to the change shows the milestone on it.
+6. **The summary.** The log, and the job summary, list what was stamped, what
+   kept the milestone it had, what was skipped and why, and the commits whose
+   numbers do not match a merged pull request.
+
+**Closes, not Refs.** Only a `Closes #N` line stamps an issue, which is the
+organization's rule for naming the issues a pull request delivers. Gitea itself
+also closes an issue on `Fixes`, `Resolves` and their variants, in any letter
+case and inside a sentence; the script follows the organization's rule, not
+the forge's. An issue the pull request only
+mentions, with `Refs #N` or in a sentence, is not stamped, so an epic that many
+pull requests refer to stays unstamped until the pull request that finishes it
+says `Closes`. A line such as `Closes #12 and #13`, `Fixes #12` or
+`- Closes #12` closes nothing here.
+
+**Idempotent.** A second run on the same tag finds every item stamped and the
+milestone closed, and writes nothing. A resumed release therefore repeats the
+step harmlessly, and a backfill gives each item the oldest release that
+contains it.
+
+**Never fails a release.** Every error is a warning annotation and the script
+exits 0; the workflow step also carries `continue-on-error` and a
+`timeout-minutes` of 10, so a hung connection cannot hold back the steps after
+it. An issue the forge cannot find is skipped and named in the summary. An item
+the forge fails to return for any other reason, such as a server error or a
+rate limit, is skipped as well and raises a warning annotation. Warning text
+is escaped for the workflow command, so an error body with line breaks stays
+one annotation. A tag that is
+in neither the checkout nor its remote, a tag that is not `v<X.Y.Z>` or a
+shallow checkout stops the stamping of that release with a warning, and the
+release is unaffected. `release-npm-package.yml` pushes the tag
+straight from its commit, so the action fetches the tag from `origin` when the
+checkout lacks it.
+
+**The forge must be known.** The script tells GitHub from Gitea by
+`GITHUB_SERVER_URL`, which every forge runner sets, because the two address a
+milestone differently: GitHub by its `number`, Gitea by its `id`. When
+`GITHUB_SERVER_URL` is not set, the script warns, exits 0 and stamps nothing.
+When a milestone carries no positive handle in the field the forge uses, it
+stops that release with a warning before writing any item.
+
+**The token.** The release workflows pass `RELEASE_BOT_TOKEN`, which needs the
+`write:issue` scope on Gitea, covering milestones and the milestone field of
+issues and pull requests, held by a user with write access to the repository.
+The job token cannot do it, because callers grant it `contents: read`. A token
+the forge refuses with 401 or 403 is reported once as a warning naming the
+scope, nothing more is stamped, and the release goes on. To repair it, give
+the bot's token `write:issue` and stamp the release by hand as below.
+
+### Stamping by hand: dry runs and backfill
+
+`.gitea/workflows/stamp-release-milestones.yml` runs the action from a manual
+workflow in the package repository. A dry run is its default, and a backfill
+is off unless asked for.
+
+```yaml
+# .gitea/workflows/release-milestones.yml — in the package repository
+name: Release milestones
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag to stamp; ignored by a backfill
+        type: string
+        default: ""
+      dry-run:
+        description: Report what would be stamped and write nothing
+        type: boolean
+        default: true
+      backfill:
+        description: Stamp every version tag, oldest first
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  stamp:
+    uses: HeroicLands/.github/.gitea/workflows/stamp-release-milestones.yml@main
+    with:
+      tag: ${{ inputs.tag }}
+      dry-run: ${{ inputs.dry-run }}
+      backfill: ${{ inputs.backfill }}
+    secrets:
+      RELEASE_BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+```
+
+A backfill walks the existing version tags oldest first, stamping each with
+the pull requests since the tag before it, so the past releases of a
+repository get their milestones. Run it with `dry-run` first and read the
+summary.
+
+The script also runs from a local checkout with the whole history and its tags,
+with the same environment the action and the runner set. `GITHUB_SERVER_URL`
+is required: without it the script cannot tell the forge and writes nothing.
+
+```bash
+GITHUB_SERVER_URL=https://git.pupluppy.org \
+GITHUB_API_URL=https://git.pupluppy.org/api/v1 \
+STAMP_REPOSITORY=HeroicLands/package-build \
+STAMP_TAG=v1.4.2 STAMP_DRY_RUN=true STAMP_TOKEN="$TOKEN" \
+  node path/to/.github/actions/stamp-release-milestone/stamp-release-milestone.mjs
+```
+
+`STAMP_BACKFILL=true` in place of `STAMP_TAG` backfills. A dry run needs no
+token for a repository the forge lets anyone read.
+
+### Finding a pull request's release by hand
+
+The milestone answers it on the forge. From a checkout, the release that
+contains a squash-merged pull request is the oldest version tag containing its
+commit:
+
+```bash
+git tag --contains <sha> --sort=version:refname | head -n 1
+```
+
+`git tag --contains <sha>` alone lists every release after it as well.
 
 ## `actions/github-release`
 

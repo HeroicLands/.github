@@ -17,6 +17,9 @@ name: Version and Tag
 #   3. Merging *that* runs this workflow again with no changesets left, so
 #      `actions/release-tag` pushes `v<version>` at the commit that set the
 #      version. An ordinary push to `main` finds that tag and does nothing.
+#   4. When this run pushed the tag, `actions/stamp-release-milestone` gives
+#      the release's pull requests and the issues they close the milestone
+#      `v<version>`. Stamping never fails the run.
 #
 # The job runs only when the CALLER's repository variable `HL_RELEASE_ENABLED`
 # is `true` (a called workflow reads the caller's variables), and only off
@@ -123,3 +126,23 @@ jobs:
               id: tag
               if: steps.changesets.outputs['has-changesets'] == 'false'
               uses: HeroicLands/.github/actions/release-tag@main
+
+            # Gives the release's pull requests, and the closed issues their
+            # `Closes #N` lines name, the milestone `v<version>`, creating and
+            # closing it. It runs only when this run pushed the tag; the tag is
+            # pushed straight from its commit, so the action fetches it.
+            #
+            # `RELEASE_BOT_TOKEN` writes issues and pull requests (`write:issue`
+            # on Gitea); the job token cannot, because callers grant it
+            # `contents: read`. A token the forge refuses, like every other
+            # stamping error, is a warning: the step exits 0 and
+            # `continue-on-error` keeps even a crash from failing the run, and
+            # the timeout ends a hung connection.
+            - name: Stamp the release milestone
+              if: steps.tag.outputs.pushed == 'true'
+              continue-on-error: true
+              timeout-minutes: 10
+              uses: HeroicLands/.github/actions/stamp-release-milestone@main
+              with:
+                  token: ${{ secrets.RELEASE_BOT_TOKEN }}
+                  tag: ${{ steps.tag.outputs.tag }}

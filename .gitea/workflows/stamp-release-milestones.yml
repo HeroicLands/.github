@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Stamp release milestones
+
+# Stamp a release's pull requests and issues with its milestone by hand: a dry
+# run of one tag, a repeat of a stamping that a release reported as a warning,
+# or a backfill of every existing tag, oldest first.
+#
+# Called as `HeroicLands/.github/.gitea/workflows/stamp-release-milestones.yml@main`
+# from a `workflow_dispatch` workflow in the package repository; the README
+# shows the caller. It writes only milestones and the milestone field of issues
+# and pull requests, and a dry run writes nothing. Every error is a warning, so
+# the run reports success with the summary in its log.
+
+on:
+    workflow_call:
+        inputs:
+            tag:
+                description: >-
+                    The release tag to stamp, `v<X.Y.Z>`. Ignored when
+                    `backfill` is true.
+                required: false
+                default: ""
+                type: string
+            dry-run:
+                description: >-
+                    True reads the forge and reports what would be stamped,
+                    writing nothing. On by default.
+                required: false
+                default: true
+                type: boolean
+            backfill:
+                description: >-
+                    True stamps every version tag, oldest first, each with the
+                    pull requests since the tag before it, so an item gets the
+                    oldest release that contains it.
+                required: false
+                default: false
+                type: boolean
+        secrets:
+            RELEASE_BOT_TOKEN:
+                description: >-
+                    The release bot's personal access token on the forge, with
+                    `write:issue` and write access to the calling repository.
+                    The checkout uses it too.
+                required: true
+
+jobs:
+    stamp:
+        # Runs on Gitea only.
+        if: ${{ github.server_url != 'https://github.com' }}
+        runs-on: ubuntu-latest
+
+        # Keyed by the calling repository, so two hand runs never race each
+        # other onto the same milestone.
+        concurrency:
+            group: release-milestones-${{ github.repository }}
+            cancel-in-progress: false
+
+        steps:
+            # The whole history and every tag: a release's range runs from the
+            # tag before it, and a backfill walks them all.
+            - name: Checkout the history
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  token: ${{ secrets.RELEASE_BOT_TOKEN }}
+                  fetch-depth: 0
+
+            - name: Setup Node
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version: ${{ vars.CI_NODE_VERSION || '24' }}
+
+            - name: Stamp the release milestones
+              continue-on-error: true
+              uses: HeroicLands/.github/actions/stamp-release-milestone@main
+              with:
+                  token: ${{ secrets.RELEASE_BOT_TOKEN }}
+                  tag: ${{ inputs.tag }}
+                  dry-run: ${{ inputs.dry-run }}
+                  backfill: ${{ inputs.backfill }}
