@@ -43,23 +43,5 @@ jobs:
                   rsync --version
             - run: npm ci --prefix ci
             - run: sh ci/githooks.test.sh
-            - run: node --test ci/*.test.mjs ci/preview-diagnostic/measure-command.test.mjs
+            - run: node --test ci/*.test.mjs
             - run: node --test actions/*/*.test.mjs
-
-    preview-forced-ssh:
-        name: Preview forced SSH fixture
-        runs-on: ubuntu-vm
-        timeout-minutes: 10
-        steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-              with:
-                  node-version: ${{ vars.CI_NODE_VERSION || '24' }}
-            - name: Install fixture tools in the job container
-              run: |
-                  test -f /.dockerenv && test "$(id -u)" = 0
-                  apt-get update
-                  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server rsync python3
-                  test -x /usr/bin/rrsync
-            - name: Exercise the disposable forced receiver
-              run: bash ci/preview-diagnostic/forced-ssh.sh

@@ -1804,13 +1804,3 @@ The manual [CDN workflow](.gitea/workflows/publish-package-cdn.yml) accepts
 `PREVIEW_SSH_PRIVATE_KEY`; public writes use the existing R2 secrets. See the
 [publishing guide](docs/internal-site-publishing.md) for caller inputs, the
 artifact/receipt format, credential setup and scoped developer checks.
-
-The [PR preview build](.gitea/workflows/build-internal-preview.yml) and
-[publish/cleanup workflow](.gitea/workflows/deploy-internal-preview.yml) provide
-on-demand same-repository previews. The registry label `ci/preview` requests a
-preview; removing it stops refresh, and closing the PR requests cleanup.
-The [PR workflow interface](docs/internal-site-publishing.md#callable-inputs-and-permissions)
-lists every input/default, caller permissions and named secrets, the deploy gate,
-the shared runner's credential isolation limitation and receiver prerequisites.
-Disabled or skipped cleanup requires an explicit trusted retry; no scheduled
-reconciliation runs.
