@@ -39,11 +39,11 @@ jobs:
         outputs:
             artifact-id: ${{ steps.pages.outputs.artifact-id }}
         if: ${{ github.server_url != 'https://github.com' && vars.HL_DEPLOY_ENABLED == 'true' }}
-        runs-on: ubuntu-vm
-        timeout-minutes: 30
+        runs-on: preview
+        timeout-minutes: 90
         container:
             image: git.pupluppy.org/heroiclands/ci-job@sha256:e07e93044b9bd0c49ff8dc51fc9f21772bf1d42e889b211663f3a51514ab85e5
-            options: --memory=4g --memory-swap=4g
+            options: --memory=16g --memory-swap=16g
         env:
             PUBLICATION_MODE: pr
             SOURCE_REPOSITORY: ${{ github.repository }}
@@ -58,7 +58,7 @@ jobs:
               run: |
                   set -eu
                   test -f /.dockerenv
-                  test "$(cat /sys/fs/cgroup/memory.max)" = 4294967296
+                  test "$(cat /sys/fs/cgroup/memory.max)" = 17179869184
                   test "$(cat /sys/fs/cgroup/memory.swap.max)" = 0
             - name: Validate trusted revision
               run: '[[ "$TRUSTED_REF" =~ ^[0-9a-f]{40}$ ]]'
@@ -96,7 +96,7 @@ jobs:
               working-directory: source
               env:
                   PREVIEW_BASE_URL: ${{ steps.identity.outputs.base-url }}
-                  NODE_OPTIONS: --max-old-space-size=3072
+                  NODE_OPTIONS: --max-old-space-size=12288
               run: |
                   npm ci
                   npm run build:deps

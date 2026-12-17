@@ -1151,13 +1151,13 @@ test("preview workflows keep PR build steps separate from declared publication c
     );
     assert.equal(build.on.workflow_call.secrets, undefined);
     assert.equal(build.permissions.contents, "read");
-    assert.equal(build.jobs.build["runs-on"], "ubuntu-vm");
-    assert.equal(build.jobs.build["timeout-minutes"], 30);
+    assert.equal(build.jobs.build["runs-on"], "preview");
+    assert.equal(build.jobs.build["timeout-minutes"], 90);
     assert.equal(
         build.jobs.build.container.image,
         "git.pupluppy.org/heroiclands/ci-job@sha256:e07e93044b9bd0c49ff8dc51fc9f21772bf1d42e889b211663f3a51514ab85e5",
     );
-    assert.equal(build.jobs.build.container.options, "--memory=4g --memory-swap=4g");
+    assert.equal(build.jobs.build.container.options, "--memory=16g --memory-swap=16g");
     const buildSteps = build.jobs.build.steps;
     const check = buildSteps.findIndex((step) => step.name === "Check authoritative PR state");
     const checkout = buildSteps.findIndex((step) => step.name === "Checkout immutable PR head");
@@ -1169,10 +1169,10 @@ test("preview workflows keep PR build steps separate from declared publication c
     assert.ok(
         buildSteps.every((step) => !JSON.stringify(step).includes("PREVIEW_SSH_PRIVATE_KEY")),
     );
-    assert.equal(buildSteps[install].env.NODE_OPTIONS, "--max-old-space-size=3072");
+    assert.equal(buildSteps[install].env.NODE_OPTIONS, "--max-old-space-size=12288");
     const memory = buildSteps.findIndex((step) => step.name === "Verify build memory limit");
     assert.ok(memory >= 0 && memory < check);
-    assert.match(buildSteps[memory].run, /memory\.max\)" = 4294967296/);
+    assert.match(buildSteps[memory].run, /memory\.max\)" = 17179869184/);
     assert.match(buildSteps[memory].run, /memory\.swap\.max\)" = 0/);
     const steps = deploy.jobs.deploy.steps;
     const validate = steps.findIndex(

@@ -10,10 +10,10 @@ test("capacity commands track the shared preview build", () => {
     const build = parse(read(".gitea/workflows/build-internal-preview.yml"));
     const diagnostic = parse(read(".gitea/workflows/diagnose-preview-capacity.yml")).jobs.capacity;
     assert.equal(build.jobs.build.container.image, diagnostic.container.image);
-    assert.equal(build.jobs.build.container.options, "--memory=4g --memory-swap=4g");
+    assert.equal(build.jobs.build.container.options, "--memory=16g --memory-swap=16g");
     assert.equal(
         build.jobs.build.steps.find((step) => step.name === "Install and build").env.NODE_OPTIONS,
-        "--max-old-space-size=3072",
+        "--max-old-space-size=12288",
     );
     const run = build.jobs.build.steps.find((step) => step.name === "Install and build").run;
     const expected = run
@@ -141,12 +141,12 @@ test("diagnostic dispatches reject non-main refs and use their trusted source re
     );
 });
 
-test("preview builds use the shared runner while retaining resource and checkout guards", () => {
+test("preview builds use their runners while retaining resource and checkout guards", () => {
     for (const name of ["build-internal-preview", "diagnose-preview-capacity"]) {
         const workflow = parse(read(`.gitea/workflows/${name}.yml`));
         const job = workflow.jobs.build ?? workflow.jobs.capacity;
-        assert.equal(job["runs-on"], "ubuntu-vm");
-        assert.equal(job["timeout-minutes"], 30);
+        assert.equal(job["runs-on"], name === "build-internal-preview" ? "preview" : "ubuntu-vm");
+        assert.equal(job["timeout-minutes"], name === "build-internal-preview" ? 90 : 30);
         const memory = job.steps.findIndex((step) =>
             ["Verify build memory limit", "Verify measurement profile"].includes(step.name),
         );

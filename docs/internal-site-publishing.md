@@ -243,8 +243,11 @@ the preview link consumer checks the current PR identity and exact current
 receipt/readback before exposing a link rather than relying on a status URL
 alone. No scheduled recovery covers a suppressed event.
 
-The PR build runs in the `ubuntu-vm` container, with a 4 GiB container limit and
-a 30-minute runner timeout. Its Node heap is capped at 3072 MiB. An
+The PR build runs on the dedicated `preview` runner, which runs one job at a
+time. The build container has a 16 GiB memory limit with no swap and a
+90-minute job timeout. Its Node heap is capped at 12288 MiB. Callers pin this
+workflow by commit, so each caller must update its pinned commit after a change
+here. An
 out-of-memory or timeout failure remains a failure. Build and publisher jobs use
 the existing shared `runner` account and rootless Docker infrastructure. Build
 jobs permit the runner's daemon endpoint and proxy socket. This arrangement does
@@ -357,7 +360,7 @@ its current full head SHA, and a memory profile of `4g` (default) or `2g`.
 The profiles request matching container memory and swap limits. The `4g` profile
 uses a 3072 MiB Node heap, and the `2g` profile uses a 1536 MiB Node heap. The job verifies the actual cgroup limit
 before building; a runner that retains a different limit fails the profile. The
-`2g` profile measures the smaller limit independently of the production `4g`
+`2g` profile measures the smaller limit independently of the `4g`
 profile. It validates the same-repository identity against the forge and runs
 the shared preview build commands with the nested preview base
 URL. It does not publish a preview or require the preview label. The pages

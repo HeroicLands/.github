@@ -28,7 +28,7 @@ const text = (forge, file) => readFileSync(new URL(`${forge}/workflows/${file}`,
 const load = (forge, file) => parse(text(forge, file));
 
 /** Labels a Gitea job may ask for: those the build host and its runners serve. */
-const GITEA_LABELS = new Set(["ubuntu-latest", "ubuntu-vm", "x86", "linux", "light", "lint", "e2e", "book"]);
+const GITEA_LABELS = new Set(["ubuntu-latest", "ubuntu-vm", "preview", "x86", "linux", "light", "lint", "e2e", "book"]);
 
 /** Fails when a `runs-on` is neither a declared label nor an input the caller chooses. */
 function assertLabel(label) {
