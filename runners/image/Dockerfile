@@ -5,7 +5,7 @@
 # runner's host provides, for linux/amd64 and linux/arm64.
 
 # Digest of the multi-arch index for act-24.04.
-FROM catthehacker/ubuntu:act-24.04@sha256:da2c57d26339dace39c0ffafc4e9bab1d4226b8d5340c36915c883e2050044a3
+FROM catthehacker/ubuntu:act-24.04@sha256:bb69f7b2358e471a8a7490e2180c9f2837a7657895088ce89ebfadf9688dc645
 
 ARG TARGETARCH
 
