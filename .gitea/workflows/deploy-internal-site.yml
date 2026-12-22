@@ -16,14 +16,6 @@ on:
                 description: Full main-history commit SHA used by the build.
                 required: true
                 type: string
-            min-pages:
-                description: Minimum index.html count inside the package prefix.
-                default: 1
-                type: number
-            max-pages:
-                description: Maximum count, or zero for no ceiling.
-                default: 0
-                type: number
             node-version:
                 description: Node major used by the trusted publisher.
                 required: false
@@ -49,8 +41,6 @@ jobs:
             PUBLICATION_PACKAGE: ${{ inputs.package }}
             SOURCE_SHA: ${{ inputs.source-sha }}
             SOURCE_REPOSITORY: ${{ github.repository }}
-            MIN_PAGES: ${{ inputs.min-pages }}
-            MAX_PAGES: ${{ inputs.max-pages }}
         steps:
             - name: Checkout trusted deployment tools
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

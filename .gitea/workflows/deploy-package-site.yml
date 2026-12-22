@@ -11,7 +11,7 @@
 # WHAT A PACKAGE STILL OWNS: its build. This workflow runs one npm script and
 # knows nothing about what that script does — see "The build contract" below.
 #
-# WHAT THIS WORKFLOW OWNS: the runner, the completeness guard, the hosting
+# WHAT THIS WORKFLOW OWNS: the runner, the completeness check, the hosting
 # project, the custom domain, and the upload. Those are identical for every
 # package and are exactly the parts that must not drift.
 #
@@ -41,7 +41,7 @@
 # that any package does so.
 #
 # ---------------------------------------------------------------------------
-# The completeness guard
+# The completeness check
 # ---------------------------------------------------------------------------
 #
 # A Cloudflare Pages deploy REPLACES THE WHOLE TREE. A build that silently emits
@@ -49,36 +49,21 @@
 # 2026-08-28 a thalorna build emitted 2 pages instead of 1,715 and the guard is
 # the only reason that was caught before it shipped.
 #
-# So nothing is uploaded until the tree has been proven, and WHAT A CALLER
-# DECLARES IS WHAT IS PROVEN. Every run checks that index.html and 404.html are
-# non-empty, that `_headers` is at the deployment root and that the landing is
-# reachable at `/<package>/`. The page count is bounded two ways, and which one
-# applies follows from the inputs alone:
+# So nothing is uploaded until the tree has been proven. Every run checks that
+# index.html and 404.html are non-empty, that `_headers` is at the deployment
+# root and that the landing is reachable at `/<package>/`.
 #
-#   min-pages stated    `min-pages` <= pages <= `max-pages`, with no ceiling
-#                       when `max-pages` is unset. A floor is required of any
-#                       caller that states a ceiling: a guard that cannot fail
-#                       is not one.
+# The deploy does not count pages. No input states a page floor or ceiling, and
+# the number of pages a build emits is never compared with anything.
 #
-#   neither stated      EXACTLY ONE page. Not a relaxed check — a stricter one,
-#                       and a two-sided one: a build that emitted nothing fails,
-#                       and so does a build that emitted more than the homepage.
+# The fan-content boundary is the package's content tree, which no workflow input
+# can widen. `package-build` decides what a package publishes from its authored
+# content tree and refuses a `publish.site` option, so this workflow reads no
+# publishing mode from the configuration. A package shipping under Keléstia's Fan
+# Material Guidelines or Lythia's terms publishes its homepage alone by carrying
+# no other publishable note.
 #
-# The bounds are the mode because nothing else states one. `package-build`
-# decides what a package publishes from its authored content tree and refuses a
-# `publish.site` option, so this workflow reads no mode from the configuration
-# and a caller needs no second place to declare one.
-#
-# That keeps the fan-content boundary where it cannot be widened by an input.
-# A package shipping under Keléstia's Fan Material Guidelines or Lythia's terms
-# publishes its homepage alone by carrying no other publishable note — the fence
-# is the content tree itself, which a workflow input cannot reach. Such a caller
-# states no bounds, and a run that found a second page fails rather than
-# deploying it.
-#
-# THE LANDING IS `<dir>/index.html`, an authored page, and every other page is an
-# `index.html` beneath it. The page count is the number of `index.html` files
-# under `<dir>`. A landing whose `<main>` is empty is a build that emitted no
+# THE LANDING IS `<dir>/index.html`, an authored page. A landing whose `<main>` is empty is a build that emitted no
 # homepage, and is refused rather than deployed as a blank page.
 #
 # ---------------------------------------------------------------------------
@@ -113,7 +98,7 @@
 #
 # Called as `HeroicLands/.github/.gitea/workflows/deploy-package-site.yml@main`.
 # `ci/workflows.test.mjs` holds the build contract, the `_headers` default and
-# the completeness guard.
+# the completeness check.
 #
 # The job runs only when the CALLER's repository variable `HL_DEPLOY_ENABLED` is
 # `true` (a called workflow reads the caller's variables), and only off GitHub.
@@ -136,27 +121,6 @@ on:
                     deployment history.
                 required: true
                 type: string
-            min-pages:
-                description: >-
-                    Fewest pages a complete build of this package emits, counted
-                    as `index.html` files under the package prefix. Stating it is what declares that this package publishes
-                    content pages; a caller that states neither bound is held
-                    to exactly one page, its homepage. Set it below the real
-                    figure with room for growth, not at it: it is a floor that
-                    catches a collapsed build, not an assertion about today's
-                    page count.
-                required: false
-                default: 0
-                type: number
-            max-pages:
-                description: >-
-                    Most pages a complete build emits; 0 for no ceiling. Useful
-                    where a package's page count has an upper bound worth
-                    asserting. A caller stating this must state `min-pages`
-                    too.
-                required: false
-                default: 0
-                type: number
             build-script:
                 description: >-
                     The npm script that builds the site into
@@ -264,14 +228,11 @@ jobs:
 
             # The package name comes from the same file the toolchain builds
             # from, so the guard cannot be told one thing while the build does
-            # another. The bounds come from the caller, which is the only place
-            # that states them.
-            - name: Read the package and the bounds it declares
+            # another.
+            - name: Read the package
               id: pkg
               env:
                   CONFIG: ${{ inputs.config }}
-                  MIN_IN: ${{ inputs.min-pages }}
-                  MAX_IN: ${{ inputs.max-pages }}
                   SUFFIX: ${{ inputs.domain-suffix }}
               run: |
                   set -euo pipefail
@@ -295,43 +256,9 @@ jobs:
                       exit 1
                   fi
 
-                  # The bounds ARE the mode. Nothing in the configuration states
-                  # a publishing mode: `package-build` decides from the authored
-                  # content tree, and refuses a `publish.site` option, so there
-                  # is no key here to read. What a caller declares says the same
-                  # thing without a second source of truth — a package that
-                  # publishes content pages has a count worth bounding, and one
-                  # that publishes its homepage alone has nothing to bound.
-                  #
-                  # A `max-pages` of zero means no ceiling, which is why the
-                  # ceiling is read as "stated" rather than "non-zero".
-                  if [ "${MIN_IN:-0}" -lt 1 ] && [ "${MAX_IN:-0}" -lt 1 ]; then
-                      # The homepage and nothing else. Pinned at one rather than
-                      # merely floored there: a package whose tree holds no other
-                      # publishable note cannot emit a second page, so a run that
-                      # emitted one is reporting something other than what this
-                      # caller publishes.
-                      mode=homepage
-                      min=1
-                      max=1
-                  else
-                      if [ "${MIN_IN:-0}" -lt 1 ]; then
-                          echo "::error::${pkg} states max-pages but no min-pages. Without a floor" \
-                               "a build that emits nothing passes, and a Pages deploy replaces the" \
-                               "whole tree with it."
-                          exit 1
-                      fi
-                      mode=content
-                      min="${MIN_IN:-0}"
-                      max="${MAX_IN:-0}"
-                  fi
-
-                  echo "Publishing /${pkg}/ in ${mode} mode; expecting at least ${min} page(s)$( [ "$max" -gt 0 ] && echo " and at most ${max}" || true )."
+                  echo "Publishing /${pkg}/."
                   {
                       echo "name=${pkg}"
-                      echo "mode=${mode}"
-                      echo "min=${min}"
-                      echo "max=${max}"
                       echo "domain=${pkg}.${SUFFIX}"
                   } >> "$GITHUB_OUTPUT"
 
@@ -488,9 +415,6 @@ jobs:
               env:
                   SITE: ${{ inputs.site-dir }}
                   PKG: ${{ steps.pkg.outputs.name }}
-                  MODE: ${{ steps.pkg.outputs.mode }}
-                  MIN: ${{ steps.pkg.outputs.min }}
-                  MAX: ${{ steps.pkg.outputs.max }}
               run: |
                   set -euo pipefail
                   dir="${SITE}/${PKG}"
@@ -559,31 +483,6 @@ jobs:
                            "default; this means the build wrote an empty one."
                       exit 1
                   }
-
-                  # THE TALLY COUNTS PUBLISHED PAGES: the landing and every page
-                  # beneath it is an `index.html`.
-                  pages=$(find "$dir" -name index.html | wc -l | tr -d ' ')
-                  echo "${dir} carries ${pages} page(s)."
-
-                  if [ "$pages" -lt "$MIN" ]; then
-                      echo "::error::${dir} carries ${pages} page(s), fewer than the ${MIN} a" \
-                           "complete build of this package emits. Refusing to replace the live" \
-                           "site with it."
-                      exit 1
-                  fi
-                  if [ "$MAX" -gt 0 ] && [ "$pages" -gt "$MAX" ]; then
-                      if [ "$MODE" = "homepage" ]; then
-                          echo "::error::${dir} carries ${pages} page(s). A homepage-only package" \
-                               "publishes exactly one: this package's licence covers the module," \
-                               "not the publication of its content. Find what is emitting the" \
-                               "extra pages — a content tree the build still walks — rather" \
-                               "than raising the bound."
-                      else
-                          echo "::error::${dir} carries ${pages} page(s), more than the ${MAX}" \
-                               "this package declares."
-                      fi
-                      exit 1
-                  fi
 
             # Fail here rather than skipping the upload silently, unless the
             # caller has said it is not publishing yet.

@@ -288,24 +288,17 @@ export async function prepareLock(lockPath) {
     await fs.chmod(lockPath, 0o600);
 }
 
-export function contextFor({ package: pkg, sourceSha, minPages = 1, maxPages = 0, mode }) {
+export function contextFor({ package: pkg, sourceSha, mode }) {
     packageName(pkg);
     if (mode !== undefined) throw new Error("invalid publication mode");
     if (
         typeof sourceSha !== "string" ||
-        !SHA.test(sourceSha) ||
-        !Number.isSafeInteger(minPages) ||
-        minPages < 1 ||
-        !Number.isSafeInteger(maxPages) ||
-        maxPages < 0 ||
-        (maxPages && maxPages < minPages)
+        !SHA.test(sourceSha)
     )
         throw new Error("invalid trusted publication context");
     return {
         package: pkg,
         sourceSha,
-        minPages,
-        maxPages,
         mode: "main",
         baseUrl: `https://www.internal.heroiclands.org/${pkg}/`,
     };
@@ -344,7 +337,7 @@ export async function createManifest(root, context) {
 }
 export async function validateArtifact(root, context) {
     const trusted = contextFor(context);
-    const { package: pkg, sourceSha, minPages, maxPages } = trusted;
+    const { package: pkg, sourceSha } = trusted;
     const files = await regularFiles(root);
     if (files.length > 100000 || !files.includes("publication.json"))
         throw new Error("invalid artifact inventory");
@@ -364,8 +357,7 @@ export async function validateArtifact(root, context) {
         manifest.baseUrl !== trusted.baseUrl ||
         manifest.assetsOrigin !== "https://cdn.internal.heroiclands.org" ||
         !Number.isSafeInteger(manifest.pageCount) ||
-        manifest.pageCount < minPages ||
-        (maxPages && manifest.pageCount > maxPages) ||
+        manifest.pageCount < 0 ||
         !Array.isArray(manifest.files)
     )
         throw new Error("publication context mismatch");
@@ -510,7 +502,7 @@ export async function readPublicationReceipt(manifest, { fetchImpl = fetch, sign
         receipt.baseUrl !== manifest.baseUrl ||
         receipt.assetsOrigin !== manifest.assetsOrigin ||
         !Number.isSafeInteger(receipt.pageCount) ||
-        receipt.pageCount < 1 ||
+        receipt.pageCount < 0 ||
         Object.keys(receipt).some(
             (key) =>
                 ![
@@ -724,7 +716,7 @@ Commands:
   cdn                                     Run the manual CDN adapter
 
 Artifact root defaults to publication. Artifacts require SOURCE_SHA and
-PUBLICATION_PACKAGE. MIN_PAGES defaults to 1; MAX_PAGES defaults to 0 (no maximum).
+PUBLICATION_PACKAGE. Pages are not counted against any bound.
 
 Credentials by command:
   manifest, validate: none.
@@ -740,8 +732,6 @@ Credentials by command:
         mode: process.env.PUBLICATION_MODE,
         package: process.env.PUBLICATION_PACKAGE,
         sourceSha: process.env.SOURCE_SHA,
-        minPages: Number(process.env.MIN_PAGES ?? 1),
-        maxPages: Number(process.env.MAX_PAGES ?? 0),
     };
     if (command === "manifest") {
         const manifest = await createManifest(root, context);

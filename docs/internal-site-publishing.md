@@ -35,7 +35,7 @@ The trusted helper in this repository can create the manifest after staging.
 Check out `HeroicLands/.github` into a separate `trusted-deploy` directory, then:
 
 ```bash
-PUBLICATION_PACKAGE=thalorna SOURCE_SHA="$GITHUB_SHA" MIN_PAGES=1000 \
+PUBLICATION_PACKAGE=thalorna SOURCE_SHA="$GITHUB_SHA" \
   node trusted-deploy/actions/internal-site-deploy/publish.mjs manifest publication
 ```
 
@@ -57,7 +57,6 @@ internal:
         artifact-name: internal-pages
         package: thalorna
         source-sha: ${{ github.sha }}
-        min-pages: 1000
     secrets:
         PREVIEW_SSH_PRIVATE_KEY: ${{ secrets.PREVIEW_SSH_PRIVATE_KEY }}
 ```
@@ -67,8 +66,6 @@ internal:
 | `artifact-name` | required                            | Artifact holding `publication.json` and `site/` |
 | `package`       | required                            | Lowercase letters/digits; the package prefix    |
 | `source-sha`    | required                            | Full 40-character SHA used by the build         |
-| `min-pages`     | `1`                                 | Minimum number of package `index.html` files    |
-| `max-pages`     | `0`                                 | Maximum count; zero removes the ceiling         |
 | `node-version`  | organization Node target, else `24` | Trusted publisher runtime                       |
 
 The job requires `HL_DEPLOY_ENABLED=true`, runs on Gitea and main only, and

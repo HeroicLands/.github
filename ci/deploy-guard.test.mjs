@@ -37,16 +37,15 @@ function guardRun(forge) {
  * @param {object} o
  * @param {string} o.forge          ".gitea"
  * @param {Record<string,string>} o.files  files under the site directory, `pkg/` prefixed
- * @param {string} [o.mode]         "homepage" (exactly one page) or "content"
  */
-function runGuard({ forge, files, mode = "homepage" }) {
+function runGuard({ forge, files, headers = "/*\n  X-Robots-Tag: noindex\n" }) {
     const cwd = mkdtempSync(join(tmpdir(), "deploy-guard-"));
     try {
         const put = (rel, text) => {
             mkdirSync(dirname(join(cwd, rel)), { recursive: true });
             writeFileSync(join(cwd, rel), text);
         };
-        put("site/_headers", "/*\n  X-Robots-Tag: noindex\n");
+        if (headers) put("site/_headers", headers);
         for (const [rel, text] of Object.entries(files)) put(`site/${rel}`, text);
         const script = join(cwd, "guard.sh");
         writeFileSync(script, guardRun(forge));
@@ -54,9 +53,6 @@ function runGuard({ forge, files, mode = "homepage" }) {
             PATH: process.env.PATH,
             SITE: "site",
             PKG: "pkg",
-            MODE: mode,
-            MIN: mode === "homepage" ? "1" : "2",
-            MAX: mode === "homepage" ? "1" : "0",
         };
         const run = spawnSync("bash", [script], { cwd, env, encoding: "utf8" });
         return { status: run.status, out: `${run.stdout}${run.stderr}` };
@@ -68,13 +64,13 @@ function runGuard({ forge, files, mode = "homepage" }) {
 const base = { "pkg/404.html": page("not found") };
 
 for (const forge of [".gitea"]) {
-    test(`${forge}: a homepage build whose root has an empty <main> is refused`, () => {
+    test(`${forge}: a build whose root has an empty <main> is refused`, () => {
         const r = runGuard({ forge, files: { ...base, "pkg/index.html": EMPTY_ROOT } });
         assert.notEqual(r.status, 0, r.out);
         assert.match(r.out, /empty <main>/);
     });
 
-    test(`${forge}: a homepage build with an authored root passes`, () => {
+    test(`${forge}: a build with an authored root passes`, () => {
         const r = runGuard({ forge, files: { ...base, "pkg/index.html": LANDING } });
         assert.equal(r.status, 0, r.out);
     });
@@ -91,27 +87,27 @@ for (const forge of [".gitea"]) {
         assert.match(r.out, /404\.html is missing or empty/);
     });
 
-    test(`${forge}: a homepage-only build that emitted a second page is refused`, () => {
+    test(`${forge}: a build with many pages passes`, () => {
         const r = runGuard({
             forge,
-            files: { ...base, "pkg/index.html": LANDING, "pkg/doc-extra/index.html": LANDING },
-        });
-        assert.notEqual(r.status, 0, r.out);
-        assert.match(r.out, /publishes exactly one/);
-    });
-
-    test(`${forge}: a content build under its floor is refused`, () => {
-        const r = runGuard({ forge, mode: "content", files: { ...base, "pkg/index.html": LANDING } });
-        assert.notEqual(r.status, 0, r.out);
-        assert.match(r.out, /fewer than the 2/);
-    });
-
-    test(`${forge}: a content build at its floor passes`, () => {
-        const r = runGuard({
-            forge,
-            mode: "content",
-            files: { ...base, "pkg/index.html": LANDING, "pkg/doc-extra/index.html": LANDING },
+            files: {
+                ...base,
+                "pkg/index.html": LANDING,
+                "pkg/doc-extra/index.html": LANDING,
+                "pkg/more/index.html": LANDING,
+            },
         });
         assert.equal(r.status, 0, r.out);
+    });
+
+    test(`${forge}: a build with only the landing passes`, () => {
+        const r = runGuard({ forge, files: { ...base, "pkg/index.html": LANDING } });
+        assert.equal(r.status, 0, r.out);
+    });
+
+    test(`${forge}: a build with no _headers at the deployment root is refused`, () => {
+        const r = runGuard({ forge, files: { ...base, "pkg/index.html": LANDING }, headers: "" });
+        assert.notEqual(r.status, 0, r.out);
+        assert.match(r.out, /_headers is missing or empty/);
     });
 }

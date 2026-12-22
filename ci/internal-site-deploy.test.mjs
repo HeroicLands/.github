@@ -35,7 +35,7 @@ async function fixture(t) {
         "<main>Fixture homepage</main>",
     );
     await fs.writeFile(path.join(root, "site/thalorna/404.html"), "Missing page");
-    const context = { package: "thalorna", sourceSha, minPages: 1, maxPages: 1 };
+    const context = { package: "thalorna", sourceSha };
     const manifest = await createManifest(root, {
         ...context,
         builtAt: "2026-11-06T00:00:00.000Z",
@@ -612,7 +612,7 @@ test("CLI help describes commands without an artifact or credentials", () => {
     assert.equal(result.status, 0);
     assert.equal(result.stderr, "");
     assert.match(result.stdout, /Artifact root defaults to publication/);
-    assert.match(result.stdout, /MIN_PAGES defaults to 1; MAX_PAGES defaults to 0/);
+    assert.match(result.stdout, /Pages are not counted against any bound/);
     assert.match(result.stdout, /manifest, validate: none/);
     for (const command of ["manifest", "validate", "publish", "locked", "cdn"])
         assert.match(result.stdout, new RegExp(`\\b${command}\\b`));

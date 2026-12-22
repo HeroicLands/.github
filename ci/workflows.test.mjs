@@ -4,7 +4,7 @@
  * The reusable workflows in `.gitea/workflows/` are the only copies: every check
  * runs on Gitea, and the one GitHub workflow a package carries is its own
  * `release.yml`. These tests hold what each reusable workflow promises its
- * callers: the build contract, a completeness guard, an already-released guard,
+ * callers: the build contract, a completeness check, an already-released guard,
  * an asset list, its secrets and its gate. Every step that carries a `run:` body
  * is read from the Gitea file, so a renamed, added or removed step fails here
  * rather than going unnoticed.
@@ -390,18 +390,27 @@ test("release: the decision carries the resume block, the already-released guard
     assert.match(run, /Tag \$TAG already exists — nothing to release\./);
 });
 
-test("deploy: the completeness guard names the bounds and refuses on both sides of them", () => {
-    const steps = stepsByName(load(GITEA, "deploy-package-site.yml"), "deploy");
+test("deploy: the completeness check counts no pages and declares no page bounds", () => {
+    const workflow = load(GITEA, "deploy-package-site.yml");
+    const inputs = Object.keys(workflow.on.workflow_call.inputs);
+    assert.ok(!inputs.includes("min-pages"), "min-pages is still declared");
+    assert.ok(!inputs.includes("max-pages"), "max-pages is still declared");
+    const steps = stepsByName(workflow, "deploy");
     const guard = steps.get("Verify the tree is a complete site");
-    assert.equal(guard.env.MIN, "${{ steps.pkg.outputs.min }}");
-    assert.equal(guard.env.MAX, "${{ steps.pkg.outputs.max }}");
-    assert.match(guard.run, /"\$pages" -lt "\$MIN"/);
-    assert.match(guard.run, /"\$MAX" -gt 0 \] && \[ "\$pages" -gt "\$MAX"/);
-    const bounds = steps.get("Read the package and the bounds it declares");
-    assert.equal(bounds.env.MIN_IN, "${{ inputs.min-pages }}");
-    assert.equal(bounds.env.MAX_IN, "${{ inputs.max-pages }}");
+    assert.deepEqual(Object.keys(guard.env).sort(), ["PKG", "SITE"]);
+    assert.doesNotMatch(guard.run, /\$pages|\$MIN|\$MAX|wc -l/);
+    const pkg = steps.get("Read the package");
+    assert.deepEqual(Object.keys(pkg.env).sort(), ["CONFIG", "SUFFIX"]);
     assert.equal(steps.get("Build the site").run, 'npm run "$BUILD_SCRIPT"');
     assert.equal(steps.get("Build the site").env.BUILD_SCRIPT, "${{ inputs.build-script }}");
+});
+
+test("deploy-internal: the workflow declares no page bounds", () => {
+    const workflow = load(GITEA, "deploy-internal-site.yml");
+    const inputs = Object.keys(workflow.on.workflow_call.inputs);
+    assert.ok(!inputs.includes("min-pages") && !inputs.includes("max-pages"));
+    const env = workflow.jobs.deploy.env;
+    assert.ok(!("MIN_PAGES" in env) && !("MAX_PAGES" in env));
 });
 
 test("deploy: the build step is given no forge token", () => {

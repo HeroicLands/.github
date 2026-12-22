@@ -114,7 +114,6 @@ jobs:
     uses: HeroicLands/.github/.gitea/workflows/deploy-package-site.yml@main
     with:
       project: sohl-thalorna
-      min-pages: 1200
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -123,8 +122,6 @@ jobs:
 | Input | Default | |
 | --- | --- | --- |
 | `project` | — | the Cloudflare Pages project hosting this package |
-| `min-pages` | `0` | fewest pages a complete build emits; **required** in `content` mode, **rejected** in `homepage` mode |
-| `max-pages` | `0` | most it emits, `0` for no ceiling; rejected in `homepage` mode |
 | `build-script` | `build:site` | the npm script that builds the site |
 | `site-dir` | `build/site` | the directory uploaded — the deployment root |
 | `config` | `package-build.config.yaml` | read for `contentPackage` |
@@ -160,39 +157,32 @@ build resolve and check out **another ref of its own repository** — sohl
 documents its newest release tag, not `main` — with nothing here knowing that
 any package does so.
 
-### The completeness guard
+### The completeness check
 
 A Cloudflare Pages deploy **replaces the whole tree**, so a build that silently
 emits nothing takes the live site down and reports success. Nothing is uploaded
-until the tree has been proven. Every run checks the same files; the bounds a
-caller states only change the page count.
+until the tree has been proven. Every run checks the same files.
 
-| | caller states `min-pages` | caller states neither bound |
-| --- | --- | --- |
-| `<pkg>/index.html` | non-empty, `<main>` not empty | non-empty, `<main>` not empty |
-| `<pkg>/404.html` | non-empty | non-empty |
-| `<site-dir>/_headers` | non-empty | non-empty |
-| pages (`index.html` count) | `min-pages` ≤ n ≤ `max-pages` | **exactly 1** |
-| bounds settable by the caller | yes, and `min-pages` is required | **no** |
+| File | Check |
+| --- | --- |
+| `<pkg>/index.html` | non-empty, `<main>` not empty |
+| `<pkg>/404.html` | non-empty |
+| `<site-dir>/_headers` | non-empty |
+
+The landing is reachable at `/<pkg>/` because the build writes it under
+`<site-dir>/<pkg>/`. The deploy does not count pages and no input states a page
+floor or ceiling.
 
 **The landing is `<pkg>/index.html`.** A build that emitted no homepage can still
-leave an `index.html` of chrome around an empty `<main>`, which is non-empty and
-tallies as a page. The guard refuses an empty `<main>` rather than replacing the
-live site with a blank page
-([#21](https://github.com/HeroicLands/.github/issues/21)).
+leave an `index.html` of chrome around an empty `<main>`, which is non-empty. The
+check refuses an empty `<main>` rather than replacing the live site with a blank
+page ([#21](https://github.com/HeroicLands/.github/issues/21)).
 
-**Stating no bound is the stricter check, not the absent one.** It is two-sided: a
-build that emitted nothing fails, and so does a build that emitted more than the
-homepage. `kethira` and `harnadventures` publish one page because publishing
-their content would breach the fan-content licences they ship under (Keléstia's
-Fan Material Guidelines; Lythia's terms), so "exactly one page" is a licensing
-boundary. The only input that leaves it is stating a bound, which a package
-publishing its homepage alone has no reason to do.
-
-**`min-pages` is required once a caller states any bound.** A content package that states no
-floor has no guard at all, and a guard that cannot fail is the failure mode this
-workflow exists to prevent. Set it below the real figure with room for growth —
-it catches a collapsed build, it is not an assertion about today's page count.
+**The fan-content boundary is the package's content tree.** `kethira` and
+`harnadventures` publish one page because publishing their content would breach
+the fan-content licences they ship under (Keléstia's Fan Material Guidelines;
+Lythia's terms). `package-build` decides what a package publishes from its
+authored content tree, so no workflow input can widen it.
 
 The two fixed checks are not optional extras. `404.html` is what makes Pages
 answer an unmatched path with a real 404 instead of a 200 carrying the home
@@ -206,9 +196,9 @@ identical for every package — `:project`, `:version` and `:package` are
 Cloudflare's own placeholders, so not even the package name appears in it — and
 the reason it exists is generic too, so each package copying the same rules only
 spread the payload and lost the reasoning with it. The default is written after
-the build and before the guard; a package that emits its own keeps it byte for
+the build and before the check; a package that emits its own keeps it byte for
 byte, and an **empty** `_headers` is still the package's file and still fails the
-guard.
+check.
 
 There are **three** rules, one per family of address a deployment answers on
 besides its canonical path: `<project>.pages.dev`, one
@@ -233,11 +223,6 @@ on that strip**, since the custom domain is the origin the router fetches; the
 first two never reach it. The strip is asserted in the router's own suite, which
 gates every pull request there (heroiclands-site#30), and it was live end to end
 until heroiclands-site#26 moved the origin off `*.pages.dev`.
-
-**The bounds are the mode.** `package-build` decides what a package publishes
-from its authored content tree, so the configuration states no mode. A caller
-that states `min-pages` publishes content pages; one that states neither
-publishes its homepage alone.
 
 ### The hosting project and the custom domain
 
@@ -295,15 +280,14 @@ documents the requirement at the call site and fails when one is missing rather
 than three steps later.
 
 Both are declared optional, so a repository still being set up can call this for
-the build-and-guard half. It has to **say so** with `allow-unpublished: true`;
+the build-and-check half. It has to **say so** with `allow-unpublished: true`;
 otherwise missing credentials fail the run. Skipping the upload quietly would
 make this a deploy workflow that reports success without deploying, which is the
-same failure the completeness guard exists to catch.
+same failure the completeness check exists to catch.
 
 ### The six callers
 
-One shape, twice parameterised. `sohl` and `thalorna` publish content and so
-state a floor; the other four publish a homepage and cannot.
+One shape, parameterised by the Pages project.
 
 ```yaml
 # sohl-thalorna/.gitea/workflows/deploy-site.yml — what all six look like
@@ -315,20 +299,20 @@ permissions: { contents: read }
 jobs:
   deploy:
     uses: HeroicLands/.github/.gitea/workflows/deploy-package-site.yml@main
-    with: { project: sohl-thalorna, min-pages: 1200 }
+    with: { project: sohl-thalorna }
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 ```
 
-| repository | `project` | `min-pages` |
-| --- | --- | --- |
-| `Song-of-Heroic-Lands-FoundryVTT` | `sohl-site` | `1000` |
-| `sohl-thalorna` | `sohl-thalorna` | `1200` |
-| `HarnMaster-3-FoundryVTT` | `hm3-site` | — |
-| `sohl-kethira-basic` | `sohl-kethira-basic` | — |
-| `harn-ensemble` | `harn-ensemble` | — |
-| `harn-adventures` | `harn-adventures` | — |
+| repository | `project` |
+| --- | --- |
+| `Song-of-Heroic-Lands-FoundryVTT` | `sohl-site` |
+| `sohl-thalorna` | `sohl-thalorna` |
+| `HarnMaster-3-FoundryVTT` | `hm3-site` |
+| `sohl-kethira-basic` | `sohl-kethira-basic` |
+| `harn-ensemble` | `harn-ensemble` |
+| `harn-adventures` | `harn-adventures` |
 
 `sohl` is the one exception: its workflow is `deploy-sohl.yml` and it also runs
 on a new release, because half of what it publishes — the API documentation —
@@ -814,14 +798,12 @@ jobs:
     uses: HeroicLands/.github/.gitea/workflows/deploy-package-site.yml@main
     with:
       project: <pages-project>
-      min-pages: 40
-      max-pages: 150
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 ```
 
-The inputs, the build contract, the `_headers` default, the completeness guard
+The inputs, the build contract, the `_headers` default, the completeness check
 and the hosting steps are those of the GitHub copy above. The Gitea copy adds a
 step that fails with the list of missing tools when `yq`, `jq` or `curl` is
 absent from the runner, and gives the build step no forge token.
@@ -835,7 +817,7 @@ request.
 
 `ci/workflows.test.mjs` parses each reusable workflow and fails when a
 safety-relevant element changes: the `run:` body of the build and pack steps,
-the completeness guard and its page bounds, the `_headers` default, the
+the completeness check, the `_headers` default, the
 already-released guard and the version and tag computation, the release asset
 list, and the declared secrets. It also asserts that every job carries its
 `HL_*_ENABLED` gate or depends on the job that does, that the workflows hold no

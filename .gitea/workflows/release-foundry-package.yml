@@ -678,7 +678,7 @@ jobs:
             # be taken back. A pack script that failed quietly would otherwise
             # produce exactly that: a tag, a Release, and nothing to install.
             # Checked here rather than trusted, in the same spirit as the
-            # completeness guard in deploy-package-site.yml.
+            # completeness check in deploy-package-site.yml.
             - name: The assets exist
               id: assets
               if: steps.decide.outputs.release == 'true'
