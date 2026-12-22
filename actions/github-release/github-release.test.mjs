@@ -89,6 +89,8 @@ async function github({ ref, publicCommit, returnedCommit = publicCommit, defaul
         if (path.startsWith("/uploads/")) {
             record.length = raw.length;
             record.bytes = raw;
+            record.chunks = chunks.length;
+            record.largestChunk = chunks.reduce((n, c) => Math.max(n, c.length), 0);
         }
         state.requests.push(record);
         const send = (status, json, headers = {}) => {
@@ -201,11 +203,11 @@ async function github({ ref, publicCommit, returnedCommit = publicCommit, defaul
 const FILES = "build/dist/module.zip\nbuild/dist/module.json\nbuild/dist/*.jsonl\nbuild/dist/*.pdf";
 
 /** Run the action in a checkout against the fake. */
-function run(dir, fake, env = {}) {
+function run(dir, fake, env = {}, nodeArgs = []) {
     const out = join(dir, `output-${Math.random().toString(36).slice(2)}`);
     writeFileSync(out, "");
     return new Promise((resolve) => {
-        const child = spawn(process.execPath, [action], {
+        const child = spawn(process.execPath, [...nodeArgs, action], {
             cwd: dir,
             env: {
                 ...isolated,
@@ -315,6 +317,39 @@ test("a new release: waits for the tag, drafts, uploads, checks, publishes as La
         ["module.json", "module.zip", "scratch-metadata.jsonl"],
     );
     assert.deepEqual(out.outputs, { "release-url": `${SITE}/releases/tag/${TAG}`, "release-id": "500" });
+});
+
+test("a large asset is hashed and uploaded as a stream, never read whole", async () => {
+    const c = checkout();
+    const size = 24 * 1024 * 1024;
+    const big = Buffer.alloc(size, 3);
+    writeFileSync(join(c.dir, "build/dist/module.zip"), big);
+    const fake = await github({ ref: { sha: c.commit } });
+    const preload = new URL("./fixtures/refuse-whole-reads.mjs", import.meta.url).pathname;
+    const out = await run(c.dir, fake, {}, ["--import", preload]);
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, new RegExp(`uploaded module\\.zip \\(${size} bytes\\)`));
+    const upload = fake.writes().find((r) => r.query === "?name=module.zip");
+    assert.equal(upload.headers["content-length"], String(size));
+    assert.equal(upload.length, size);
+    assert.ok(upload.chunks > 8, `the body arrived in ${upload.chunks} chunks`);
+    assert.ok(upload.largestChunk < size / 4, `the largest chunk was ${upload.largestChunk} bytes`);
+    assert.equal(fake.releases[0].assets.find((a) => a.name === "module.zip").digest, digest(big));
+    assert.ok(!upload.headers["transfer-encoding"], "the length is declared, not chunked");
+});
+
+test("the whole-read guard refuses a large file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "github-release-guard-"));
+    scratch.push(dir);
+    writeFileSync(join(dir, "big"), Buffer.alloc(2 * 1024 * 1024));
+    const preload = new URL("./fixtures/refuse-whole-reads.mjs", import.meta.url).pathname;
+    const result = spawnSync(
+        process.execPath,
+        ["--import", preload, "-e", `require("node:fs").readFileSync(${JSON.stringify(join(dir, "big"))})`],
+        { encoding: "utf8" },
+    );
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /whole-file read of/);
 });
 
 test("the checksum asset is uploaded with its original bytes", async () => {

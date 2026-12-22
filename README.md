@@ -1653,6 +1653,11 @@ objects or source history.
 `manifest`, `download` and `flags.metadataUrl` derive from that field, so a
 release made anywhere else leaves every installed copy pointing at nothing.
 
+**Large assets.** The action reads each asset as a stream: it hashes the file
+chunk by chunk and uploads it with a streamed request body and an explicit
+`Content-Length`. Memory use does not grow with file size, so an asset up to
+GitHub's 2 GiB limit uploads on a small runner.
+
 **Artifact releases from private source.** Use artifact mode only for a public
 repository without a push mirror; a mirror's ownership of refs conflicts with
 artifact tags. Pin the shared action to a reviewed full commit SHA. The public

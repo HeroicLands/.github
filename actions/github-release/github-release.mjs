@@ -20,8 +20,9 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, globSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, createReadStream, globSync, readFileSync, statSync } from "node:fs";
 import { basename, extname } from "node:path";
+import { Readable } from "node:stream";
 import { isEntryPoint } from "../lib/entry.mjs";
 
 /** GitHub's limit on a release body, in characters. */
@@ -213,6 +214,19 @@ export function nextPage(link) {
     return undefined;
 }
 
+/**
+ * The SHA-256 of a file as `sha256:<hex>`, read as a stream so a file of any
+ * size is hashed in constant memory.
+ *
+ * @param {string} path
+ * @returns {Promise<string>}
+ */
+export async function fileDigest(path) {
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(path)) hash.update(chunk);
+    return `sha256:${hash.digest("hex")}`;
+}
+
 /** A path segment per `/`-separated part, so a tag is addressed as written. */
 const segments = (value) => value.split("/").map(encodeURIComponent).join("/");
 
@@ -231,15 +245,18 @@ function client({ apiUrl, uploadsUrl, token }) {
         Authorization: `Bearer ${token}`,
         "User-Agent": "HeroicLands-github-release",
     };
-    async function call(method, url, { json, data, type, accept = [] } = {}) {
+    // `file` is `{path, size}`: the body is streamed from disk with an explicit
+    // length, and a fresh stream is opened for every request.
+    async function call(method, url, { json, file, type, accept = [] } = {}) {
         const res = await fetch(url, {
             method,
             headers: {
                 ...headers,
                 ...(json !== undefined ? { "Content-Type": "application/json" } : {}),
-                ...(data !== undefined ? { "Content-Type": type } : {}),
+                ...(file !== undefined ? { "Content-Type": type, "Content-Length": String(file.size) } : {}),
             },
-            body: json !== undefined ? JSON.stringify(json) : data,
+            ...(file !== undefined ? { duplex: "half" } : {}),
+            body: json !== undefined ? JSON.stringify(json) : file && Readable.toWeb(createReadStream(file.path)),
         });
         const text = await res.text();
         const where = new URL(url).pathname.replace(/^\//, "");
@@ -500,7 +517,7 @@ export async function main(env = process.env) {
     const manifests = checkManifests(files, target.url, s.tag);
     const body = releaseBody(s.bodyPath);
     for (const file of files) {
-        file.digest = `sha256:${createHash("sha256").update(readFileSync(file.path)).digest("hex")}`;
+        file.digest = await fileDigest(file.path);
     }
     if (s.targetMode === "artifact") checkArtifactChecksums(files);
     console.log(
@@ -585,7 +602,7 @@ export async function main(env = process.env) {
     }
     for (const file of files) {
         await api.upload(`/repos/${owner}/${repo}/releases/${release.id}/assets?name=${encodeURIComponent(file.name)}`, {
-            data: readFileSync(file.path),
+            file,
             type: contentType(file.name),
         });
         console.log(`github-release: uploaded ${file.name} (${file.size} bytes).`);
