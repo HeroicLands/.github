@@ -48,7 +48,7 @@ jobs:
                   repository: HeroicLands/.github
                   github-server-url: https://git.pupluppy.org
                   # Commit and review the helper first; advance both workflow pins together.
-                  ref: f1e8770773746de481be1a97e9f039878985d010
+                  ref: 30013f1c51f6b593d39730d285c891dfeaf83145
                   path: trusted-deploy
                   persist-credentials: false
 
