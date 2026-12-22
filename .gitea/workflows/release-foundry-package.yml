@@ -167,6 +167,14 @@ on:
                     `package.json#repository.url`. It creates the GitHub
                     Release and uploads its assets.
                 required: true
+            PACKAGE_BUILD_GITHUB_API_TOKEN:
+                description: >-
+                    A read-only GitHub token. It raises GitHub's API rate limit
+                    from 60 to 5,000 requests an hour for `package-build deps
+                    fetch`. Package-build reads it only from this variable name
+                    and sends it only to `https://api.github.com`. Optional: a
+                    caller that does not pass it builds with the lower limit.
+                required: false
 
 
 jobs:
@@ -486,6 +494,7 @@ jobs:
               env:
                   BOOK_SCRIPT: ${{ inputs.book-script }}
                   VERSION: ${{ needs.decide.outputs.version }}
+                  PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
               run: |
                   if [ -n "$BOOK_SCRIPT" ]; then
                       npm run "$BOOK_SCRIPT" -- --out build/dist --book-version "$VERSION"
@@ -561,6 +570,8 @@ jobs:
 
             - name: Build the package
               if: steps.decide.outputs.release == 'true'
+              env:
+                  PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
               run: npm run ${{ inputs.build-script }}
 
             # Fixed, not an input: all six callers spell it the same way, and an
@@ -573,6 +584,7 @@ jobs:
               if: steps.decide.outputs.release == 'true'
               env:
                   BOOKS_PREBUILT: ${{ needs.decide.outputs.books == 'true' }}
+                  PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
               run: |
                   if [ "$BOOKS_PREBUILT" = "true" ]; then
                       npm run build:pack-release -- --no-pdf

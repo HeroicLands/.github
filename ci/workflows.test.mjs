@@ -70,13 +70,13 @@ const reusable = {
         giteaJobs: ["decide", "release"],
         giteaExtraJobs: ["book"],
         giteaGate: `github.server_url != ${HOST} && vars.HL_RELEASE_ENABLED == 'true'`,
-        secrets: ["RELEASE_BOT_TOKEN", "GH_RELEASE_TOKEN"],
+        secrets: ["RELEASE_BOT_TOKEN", "GH_RELEASE_TOKEN", "PACKAGE_BUILD_GITHUB_API_TOKEN"],
     },
     "deploy-package-site.yml": {
         giteaJobs: ["deploy"],
         giteaExtraJobs: [],
         giteaGate: `github.server_url != ${HOST} && vars.HL_DEPLOY_ENABLED == 'true'`,
-        secrets: ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"],
+        secrets: ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "PACKAGE_BUILD_GITHUB_API_TOKEN"],
     },
 };
 
@@ -413,9 +413,27 @@ test("deploy-internal: the workflow declares no page bounds", () => {
     assert.ok(!("MIN_PAGES" in env) && !("MAX_PAGES" in env));
 });
 
-test("deploy: the build step is given no forge token", () => {
-    const build = stepsByName(load(GITEA, "deploy-package-site.yml"), "deploy").get("Build the site");
-    assert.deepEqual(Object.keys(build.env), ["BUILD_SCRIPT"]);
+test("deploy: the build step is given no forge token, only the optional GitHub API token", () => {
+    const workflow = load(GITEA, "deploy-package-site.yml");
+    const build = stepsByName(workflow, "deploy").get("Build the site");
+    assert.deepEqual(Object.keys(build.env), ["BUILD_SCRIPT", "PACKAGE_BUILD_GITHUB_API_TOKEN"]);
+    assert.equal(build.env.PACKAGE_BUILD_GITHUB_API_TOKEN, "${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}");
+    assert.equal(workflow.on.workflow_call.secrets.PACKAGE_BUILD_GITHUB_API_TOKEN.required, false);
+    assert.ok(!("PACKAGE_BUILD_GITHUB_API_TOKEN" in workflow.jobs.deploy.env), "the token is step-level, not job-level");
+});
+
+test("release: the GitHub API token reaches only the build steps, never a job or a shell body", () => {
+    const workflow = load(GITEA, "release-foundry-package.yml");
+    assert.equal(workflow.on.workflow_call.secrets.PACKAGE_BUILD_GITHUB_API_TOKEN.required, false);
+    const holders = [];
+    for (const [jobName, job] of Object.entries(workflow.jobs)) {
+        assert.ok(!("PACKAGE_BUILD_GITHUB_API_TOKEN" in (job.env ?? {})), `${jobName} exposes the token job-wide`);
+        for (const step of job.steps ?? []) {
+            assert.ok(!/PACKAGE_BUILD_GITHUB_API_TOKEN/.test(step.run ?? ""), `"${step.name}" names the token in a shell body`);
+            if (step.env && "PACKAGE_BUILD_GITHUB_API_TOKEN" in step.env) holders.push(step.name);
+        }
+    }
+    assert.deepEqual(holders.sort(), ["Build the books", "Build the package", "Package the release"]);
 });
 
 test("every runs-on in a Gitea workflow is a declared label", () => {
@@ -717,9 +735,9 @@ describe("release-foundry-package.yml: the book job", () => {
         assert.equal(up.with["if-no-files-found"], "error");
     });
 
-    test("the book job names no secret beyond the checkout token and reaches the script through the environment", () => {
+    test("the book job names no secret beyond the checkout token and the GitHub API token and reaches the script through the environment", () => {
         const source = JSON.stringify(gitea.jobs.book);
-        assert.deepEqual([...new Set([...source.matchAll(/secrets\.([A-Za-z_]+)/g)].map((m) => m[1]))], ["RELEASE_BOT_TOKEN"]);
+        assert.deepEqual([...new Set([...source.matchAll(/secrets\.([A-Za-z_]+)/g)].map((m) => m[1]))].sort(), ["PACKAGE_BUILD_GITHUB_API_TOKEN", "RELEASE_BOT_TOKEN"]);
         for (const step of gitea.jobs.book.steps) {
             assert.ok(!/\$\{\{/.test(step.run ?? ""), `"${step.name}" interpolates an expression into a shell body`);
         }

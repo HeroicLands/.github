@@ -76,11 +76,17 @@
 # also documents the requirement at the call site and fails when one is missing
 # rather than three steps later.
 #
-# Both are declared optional so a repository that is still being set up can call
+# The two Cloudflare secrets are declared optional so a repository that is still being set up can call
 # this workflow for the build-and-guard half. It must say so, with
 # `allow-unpublished: true`; otherwise missing credentials fail the run. The
 # alternative — skipping the upload quietly — is a deploy workflow that reports
 # success without deploying, which is the failure mode this whole file is about.
+#
+# `PACKAGE_BUILD_GITHUB_API_TOKEN` is a third, optional secret: a read-only GitHub
+# token that raises GitHub's API rate limit from 60 to 5,000 requests an hour for
+# the `package-build deps fetch` the build script runs. It reaches only the
+# build step's environment, never the job's, and package-build sends it only to
+# `https://api.github.com`. A caller that omits it builds at the lower limit.
 #
 # `CLOUDFLARE_API_TOKEN` NEEDS TWO PERMISSIONS, not one:
 #
@@ -182,6 +188,14 @@ on:
             CLOUDFLARE_ACCOUNT_ID:
                 description: The Cloudflare account holding the Pages project.
                 required: false
+            PACKAGE_BUILD_GITHUB_API_TOKEN:
+                description: >-
+                    A read-only GitHub token. It raises GitHub's API rate limit
+                    from 60 to 5,000 requests an hour for `package-build deps
+                    fetch`. Package-build reads it only from this variable name
+                    and sends it only to `https://api.github.com`. Optional: a
+                    caller that does not pass it builds with the lower limit.
+                required: false
 
 jobs:
     deploy:
@@ -275,6 +289,7 @@ jobs:
             - name: Build the site
               env:
                   BUILD_SCRIPT: ${{ inputs.build-script }}
+                  PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
               run: npm run "$BUILD_SCRIPT"
 
             # Cloudflare Pages reads `_headers` only at the DEPLOYMENT ROOT, and

@@ -117,6 +117,7 @@ jobs:
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
 ```
 
 | Input | Default | |
@@ -279,11 +280,16 @@ credentials, release tokens — for a job that needs two of them. Naming them al
 documents the requirement at the call site and fails when one is missing rather
 than three steps later.
 
-Both are declared optional, so a repository still being set up can call this for
+The two Cloudflare secrets are declared optional, so a repository still being set up can call this for
 the build-and-check half. It has to **say so** with `allow-unpublished: true`;
 otherwise missing credentials fail the run. Skipping the upload quietly would
 make this a deploy workflow that reports success without deploying, which is the
 same failure the completeness check exists to catch.
+
+The optional `PACKAGE_BUILD_GITHUB_API_TOKEN` is a read-only GitHub token. It
+raises GitHub's API rate limit from 60 to 5,000 requests an hour for the
+`package-build deps fetch` that the build script runs. Only the build step
+receives it. A caller that omits it builds at the lower limit.
 
 ### The six callers
 
@@ -303,6 +309,7 @@ jobs:
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
 ```
 
 | repository | `project` |
@@ -631,8 +638,8 @@ workflows or actions. The shared actions are referenced in the bare form,
 
 | Workflow | Job | Gate | Secrets |
 | --- | --- | --- | --- |
-| `release-foundry-package.yml` | `release` | `github.server_url != 'https://github.com' && vars.HL_RELEASE_ENABLED == 'true'` | `RELEASE_BOT_TOKEN`, `GH_RELEASE_TOKEN` |
-| `deploy-package-site.yml` | `deploy` | `github.server_url != 'https://github.com' && vars.HL_DEPLOY_ENABLED == 'true'` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
+| `release-foundry-package.yml` | `release` | `github.server_url != 'https://github.com' && vars.HL_RELEASE_ENABLED == 'true'` | `RELEASE_BOT_TOKEN`, `GH_RELEASE_TOKEN`, optional `PACKAGE_BUILD_GITHUB_API_TOKEN` |
+| `deploy-package-site.yml` | `deploy` | `github.server_url != 'https://github.com' && vars.HL_DEPLOY_ENABLED == 'true'` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, optional `PACKAGE_BUILD_GITHUB_API_TOKEN` |
 | `release-npm-package.yml` | `release` | `github.server_url != 'https://github.com' && vars.HL_RELEASE_ENABLED == 'true'` | `RELEASE_BOT_TOKEN` |
 | `stamp-release-milestones.yml` | `stamp` | `github.server_url != 'https://github.com'` | `RELEASE_BOT_TOKEN` |
 
@@ -672,6 +679,7 @@ jobs:
     secrets:
       RELEASE_BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
       GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+      PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
 ```
 
 The inputs, outputs, build contract, channel rule and asset guard are those of
@@ -725,6 +733,7 @@ the GitHub copy above. The release sequence:
 | --- | --- |
 | `RELEASE_BOT_TOKEN` | the release bot's personal access token on Gitea, with write access to the repository and the `write:repository` and `write:issue` scopes |
 | `GH_RELEASE_TOKEN` | a GitHub fine-grained personal access token with Contents read and write on the releasing repositories |
+| `PACKAGE_BUILD_GITHUB_API_TOKEN` | optional: a read-only GitHub token that raises GitHub's API rate limit from 60 to 5,000 requests an hour for `package-build deps fetch`. Only the build steps receive it, and package-build sends it only to `https://api.github.com`. A caller adds `PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}` under `secrets:` |
 
 ### Releasing an npm package from Gitea
 
@@ -801,6 +810,7 @@ jobs:
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
 ```
 
 The inputs, the build contract, the `_headers` default, the completeness check
