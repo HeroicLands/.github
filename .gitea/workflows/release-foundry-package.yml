@@ -864,7 +864,9 @@ jobs:
                       fi
                   fi
                   [ "$missing" -eq 0 ] || exit 1
-                  printf 'website=%s\nwebsite_checksum=%s\n' "$website_asset" "$website_checksum" >> "$GITHUB_OUTPUT"
+                  if [ "$WEBSITE_IMAGES" = "true" ]; then
+                      printf 'website=%s\nwebsite_checksum=%s\n' "$website_asset" "$website_checksum" >> "$GITHUB_OUTPUT"
+                  fi
                   printf 'checksum=%s\n' "$checksum_asset" >> "$GITHUB_OUTPUT"
                   ls -l "build/dist/$KIND.zip" "build/dist/$KIND.json" ${index_asset:+"$index_asset"} ${checksum_asset:+"$checksum_asset"} ${book_assets[@]+"${book_assets[@]}"}
 
