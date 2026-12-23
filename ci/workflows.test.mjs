@@ -433,7 +433,7 @@ test("release: the GitHub API token reaches only the build steps, never a job or
             if (step.env && "PACKAGE_BUILD_GITHUB_API_TOKEN" in step.env) holders.push(step.name);
         }
     }
-    assert.deepEqual(holders.sort(), ["Build the books", "Build the package", "Package the release"]);
+    assert.deepEqual(holders.sort(), ["Build the books", "Build the package", "Fetch the dependencies", "Package the release"]);
 });
 
 test("every runs-on in a Gitea workflow is a declared label", () => {

@@ -568,6 +568,16 @@ jobs:
                       echo "resume=$RESUME"
                   } >> "$GITHUB_OUTPUT"
 
+            # `build:noci` begins with the lint, and package-build refuses a
+            # declared dependency whose content index has not been fetched, so
+            # the dependencies are fetched first. A package with no `build:deps`
+            # script has nothing to fetch.
+            - name: Fetch the dependencies
+              if: steps.decide.outputs.release == 'true'
+              env:
+                  PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
+              run: npm run build:deps --if-present
+
             - name: Build the package
               if: steps.decide.outputs.release == 'true'
               env:
