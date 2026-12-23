@@ -395,6 +395,7 @@ jobs:
 | --- | --- | --- |
 | `package-kind` | — | `system` or `module`; selects `build/dist/<kind>.zip` and `.json` |
 | `build-script` | `build:noci` | the npm script that builds and verifies the tree |
+| `website-images` | `false` | build and attach the website image ZIP and checksum in a separate job; requires package-build with `release --no-website-images` support |
 | `post-release-script` | `""` | an npm script run after the Release, same job, built tree intact |
 | `node-version` | `CI_NODE_VERSION`, or `24` when unset | explicit caller overrides take precedence |
 
@@ -713,6 +714,14 @@ the GitHub copy above. The release sequence:
    books, or a caller that names no runner, passes through the job without
    running a step. The GitHub copy accepts both inputs and ignores them.
 4. **Build and package.** The same two npm scripts and the same asset guard.
+   With `website-images: true`, a separate job without publication credentials
+   runs `package-build website-images` and hands its output to the release job.
+   The package's `build:pack-release` script must pass `--no-website-images`
+   through to a package-build version that supports it. The release requires
+   non-empty `<contentPackage>-website-<version>.zip` and
+   `<contentPackage>-website-<version>.zip.sha256` files. It verifies the
+   filename-bound checksum and fails before publication if either file is
+   missing, empty or invalid. Both files are attached to the release.
    When the books were built by the `book` job, packaging runs with
    `--no-pdf` and the PDFs are downloaded into `build/dist` before the guard.
    Generated Info manuals and their `dir` index are included as sibling assets.
