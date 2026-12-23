@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Run the nightly checks
+description: >-
+  Run a repository's slow checks one after another, each in its own process, so
+  that one failure never hides the others. An optional setup command runs
+  first; when it fails, every check is skipped. A failing check runs again up to
+  retry more times, and a check that fails and then passes is flaky. Each
+  attempt's output goes to the job log in a section named after the check, with
+  its start, end and duration. The step writes results.json, adds a table of
+  check, result, duration and attempts to the job summary, and exits 0 whatever
+  the checks did, so a reporter step can run after it. It fails only on an
+  invalid configuration. Needs a checkout and Node.
+
+inputs:
+  checks:
+    description: >-
+      A JSON array of checks, each {"name", "command"} with an optional
+      "timeout-minutes" (120 by default) and "working-directory" (a path inside
+      the checkout). Names are unique, and "Setup" is the setup command's.
+    required: true
+  setup:
+    description: >-
+      A command run once before the checks, such as npm ci. Empty runs none.
+    required: false
+    default: ""
+  retry:
+    description: How many more times a failing command runs, from 0 to 5.
+    required: false
+    default: "1"
+  api-token:
+    description: >-
+      Optional: a read-only GitHub token handed to the setup and the checks as
+      PACKAGE_BUILD_GITHUB_API_TOKEN, which package-build reads to raise its
+      GitHub API rate limit.
+    required: false
+    default: ""
+
+outputs:
+  results:
+    description: The path of results.json.
+    value: ${{ steps.run.outputs.results }}
+  failed:
+    description: >-
+      The literal true when the setup or any check failed, false when none did.
+      Empty when the step ended before running the checks.
+    value: ${{ steps.run.outputs.failed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run the nightly checks
+      id: run
+      shell: bash
+      env:
+        NIGHTLY_CHECKS: ${{ inputs.checks }}
+        NIGHTLY_SETUP: ${{ inputs.setup }}
+        NIGHTLY_RETRY: ${{ inputs.retry }}
+        PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ inputs.api-token }}
+      run: node "$GITHUB_ACTION_PATH/run-checks.mjs"

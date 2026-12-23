@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Report the nightly checks
+description: >-
+  Turn the results.json of actions/nightly-checks into issues. A failing check
+  gets one issue, titled "Nightly check failed: <repository>: <check>", with
+  the labels type/bug, area/tests and flag/regression, its log tail, the run
+  link and the commits since the last green night; a later failure comments on
+  that issue. A passing check closes its open issue with a comment. A flaky
+  check, which failed and then passed on a retry, comments on its open issue or
+  is listed in the job summary, and never files one. Each comment gives the
+  check's duration, with a warning above 1.5 times the median of the last seven
+  green nights. Only a scheduled or manual run on the default branch writes to
+  the forge; any other run writes the job summary alone. Uses the forge API at
+  the runner's GITHUB_API_URL. Fails when a write fails.
+
+inputs:
+  token:
+    description: >-
+      A forge token that can read the repository's Actions runs and write its
+      issues: on Gitea the release bot's personal access token, with
+      write:issue. It is never printed.
+    required: false
+    default: ""
+  results:
+    description: The path of results.json, the results output of actions/nightly-checks.
+    required: false
+    default: ""
+  report:
+    description: >-
+      The literal false writes the job summary alone, whatever the event.
+    required: false
+    default: "true"
+  repository:
+    description: The repository as owner/repo. Empty means the workflow's own.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Report the nightly checks
+      shell: bash
+      env:
+        NIGHTLY_TOKEN: ${{ inputs.token }}
+        NIGHTLY_RESULTS: ${{ inputs.results }}
+        NIGHTLY_REPORT: ${{ inputs.report }}
+        NIGHTLY_REPOSITORY: ${{ inputs.repository }}
+      run: node "$GITHUB_ACTION_PATH/nightly-report.mjs"

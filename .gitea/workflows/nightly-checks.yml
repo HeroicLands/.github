@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Nightly checks
+
+# Run a repository's slow checks on the nightly runner, retry a failure once,
+# and report each failing check as an issue.
+#
+# Called as `HeroicLands/.github/.gitea/workflows/nightly-checks.yml@<ref>`
+# from a workflow in the repository that names its checks and its schedule;
+# `docs/nightly-checks.md` shows the caller. The checks run one after another
+# in one job, each as its own process, so one failure never hides the others.
+# The job summary lists each check's result, duration and attempts. Only a
+# scheduled or manual run on the default branch writes issues; a pull-request
+# run, started by the `ci/slow` label, reports in its summary alone. The job
+# fails when the setup or any check failed, after the report is written.
+
+on:
+    workflow_call:
+        inputs:
+            checks:
+                description: >-
+                    A JSON array of the checks, each `{"name", "command"}` with
+                    an optional `"timeout-minutes"` (120 by default) and
+                    `"working-directory"` (a path inside the checkout). The
+                    name keys the check's issue, so renaming a check starts a
+                    new one.
+                required: true
+                type: string
+            setup:
+                description: >-
+                    A command run once before the checks, such as `npm ci`.
+                    When it fails, the checks are skipped and the setup is
+                    reported as a check named `Setup`.
+                required: false
+                default: ""
+                type: string
+            node-version:
+                description: >-
+                    The Node major. The default is `CI_NODE_VERSION`, or 24
+                    when that is unset.
+                required: false
+                default: ${{ vars.CI_NODE_VERSION || '24' }}
+                type: string
+            runs-on:
+                description: The runner label the job runs on.
+                required: false
+                default: nightly
+                type: string
+            retry:
+                description: >-
+                    How many more times a failing check runs, from 0 to 5. A
+                    check that fails and then passes is flaky, and files no
+                    issue.
+                required: false
+                default: 1
+                type: number
+            timeout-minutes:
+                description: The limit for the whole job, setup and checks together.
+                required: false
+                default: 240
+                type: number
+            fetch-depth:
+                description: >-
+                    The commits the checkout fetches; 0 fetches the whole
+                    history, for checks that read older revisions.
+                required: false
+                default: 1
+                type: number
+            report:
+                description: >-
+                    False writes the job summary alone, even on a scheduled
+                    run.
+                required: false
+                default: true
+                type: boolean
+        secrets:
+            RELEASE_BOT_TOKEN:
+                description: >-
+                    The release bot's personal access token on the forge, with
+                    `write:issue`. The reporter alone receives it, to read the
+                    Actions runs and to file, comment on and close the checks'
+                    issues; the checks never see it. A run that writes no issues
+                    does not need it.
+                required: false
+            PACKAGE_BUILD_GITHUB_API_TOKEN:
+                description: >-
+                    Optional: a read-only GitHub token that the setup and the
+                    checks receive under this name, which package-build reads
+                    to raise its GitHub API rate limit.
+                required: false
+
+jobs:
+    checks:
+        name: Nightly checks
+        # Runs on Gitea only.
+        if: ${{ github.server_url != 'https://github.com' }}
+        runs-on: ${{ inputs.runs-on }}
+        timeout-minutes: ${{ inputs.timeout-minutes }}
+
+        # The checks read the repository and nothing else; the reporter writes
+        # issues with the bot's token, not the job token.
+        permissions:
+            contents: read
+
+        # Job-level, because workflow-level `concurrency` in a called workflow
+        # is evaluated in the caller's context. A scheduled night and a
+        # pull-request run of the same repository never overlap on one ref.
+        concurrency:
+            group: nightly-checks-${{ github.repository }}-${{ github.ref }}
+            cancel-in-progress: false
+
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  fetch-depth: ${{ inputs.fetch-depth }}
+
+            - name: Setup Node
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version: ${{ inputs.node-version || vars.CI_NODE_VERSION || '24' }}
+
+            # Exits 0 whatever the checks did, so the report always follows;
+            # it fails only on a configuration it cannot run.
+            - name: Run the nightly checks
+              id: run
+              uses: HeroicLands/.github/actions/nightly-checks@main
+              with:
+                  checks: ${{ inputs.checks }}
+                  setup: ${{ inputs.setup }}
+                  retry: ${{ inputs.retry }}
+                  api-token: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
+
+            - name: Report the nightly checks
+              if: ${{ !cancelled() }}
+              uses: HeroicLands/.github/actions/nightly-report@main
+              with:
+                  token: ${{ secrets.RELEASE_BOT_TOKEN }}
+                  results: ${{ steps.run.outputs.results }}
+                  report: ${{ inputs.report }}
+
+            # A missing result counts as a failure: the run step ended early.
+            - name: Fail when a check failed
+              if: ${{ !cancelled() }}
+              env:
+                  FAILED: ${{ steps.run.outputs.failed }}
+              run: |
+                  if [ "$FAILED" != false ]; then
+                      echo "::error title=nightly checks::A nightly check failed or did not run; the summary and the report above name it."
+                      exit 1
+                  fi

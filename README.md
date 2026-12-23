@@ -642,6 +642,7 @@ workflows or actions. The shared actions are referenced in the bare form,
 | `deploy-package-site.yml` | `deploy` | `github.server_url != 'https://github.com' && vars.HL_DEPLOY_ENABLED == 'true'` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, optional `PACKAGE_BUILD_GITHUB_API_TOKEN` |
 | `release-npm-package.yml` | `release` | `github.server_url != 'https://github.com' && vars.HL_RELEASE_ENABLED == 'true'` | `RELEASE_BOT_TOKEN` |
 | `stamp-release-milestones.yml` | `stamp` | `github.server_url != 'https://github.com'` | `RELEASE_BOT_TOKEN` |
+| `nightly-checks.yml` | `checks` | `github.server_url != 'https://github.com'` | optional `RELEASE_BOT_TOKEN`, optional `PACKAGE_BUILD_GITHUB_API_TOKEN` |
 
 A called workflow reads the **caller's** repository variables, so a repository
 turns releasing on by setting its own `HL_RELEASE_ENABLED` to `true` and
@@ -650,8 +651,8 @@ variable runs neither job. The secrets are organisation-level on Gitea and are
 passed by name; `secrets: inherit` is never used.
 
 Every job runs on `ubuntu-latest`, a host-mode runner that already carries Node,
-`yq`, `jq` and `curl`, apart from the Foundry release's `book` job, which
-runs on the runner its caller names. Nothing is installed into a system path.
+`yq`, `jq` and `curl`, apart from the Foundry release's `book` job and the
+nightly `checks` job, which run on the runner their caller names. Nothing is installed into a system path.
 The Foundry release's gate sits on its `decide` job; `book` and `release`
 depend on it. The job token never starts other workflows, so every push and
 pull request that has to
@@ -818,6 +819,17 @@ and the hosting steps are those of the GitHub copy above. The Gitea copy adds a
 step that fails with the list of missing tools when `yq`, `jq` or `curl` is
 absent from the runner, and gives the build step no forge token.
 
+### Nightly checks
+
+`nightly-checks.yml` runs a repository's slow checks once a night on the
+`nightly` runner label, through `actions/nightly-checks`. It retries a failing
+check once. `actions/nightly-report` then files one issue for each check that
+still fails, comments on that issue while the check keeps failing, and closes
+it when the check passes. A pull request with the `ci/slow` label runs the same
+checks and reports in its job summary alone.
+[Nightly checks](docs/nightly-checks.md) shows the caller, the schedule, the
+inputs and the issue format.
+
 ### Pull-request checks
 
 `changesets.yml` and `no-attribution.yml` run the local action against the pull
@@ -852,6 +864,12 @@ the tag, with the bot token and that tag. In both it carries
 `RELEASE_BOT_TOKEN` as its one declared and used secret; to `dry-run` defaulting
 to true and `backfill` to false; and to checking out the whole history with the
 bot token and passing every input to the action.
+
+`ci/nightly-checks.test.mjs` holds `nightly-checks.yml` to its inputs and their
+defaults, to its two secrets passed by name and each handed to one step, to
+actions pinned by SHA, to the runner label its caller chooses, to read-only
+permissions, and to a report that runs whatever the checks did. It also holds
+the documented caller to its three triggers and the `ci/slow` label.
 
 ```bash
 npm ci --prefix ci
