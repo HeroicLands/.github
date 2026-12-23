@@ -362,6 +362,51 @@ test("release: an advertised index accepts a legacy producer and checks its opti
     }
 });
 
+test("release: website assets require a filename-bound checksum", () => {
+    const run = stepsByName(load(GITEA, "release-foundry-package.yml"), "release").get("The assets exist").run;
+    const dir = mkdtempSync(join(tmpdir(), "release-website-guard-"));
+    try {
+        const moduleDir = join(dir, "node_modules/@heroiclands/package-build");
+        const dist = join(dir, "build/dist");
+        const website = join(dir, "build/website-images");
+        mkdirSync(moduleDir, { recursive: true });
+        mkdirSync(dist, { recursive: true });
+        mkdirSync(website, { recursive: true });
+        writeFileSync(join(moduleDir, "package.json"), JSON.stringify({ type: "module", exports: { "./engine/pack-config": "./pack.mjs" } }));
+        writeFileSync(join(moduleDir, "pack.mjs"), 'export const loadPackConfig = () => ({ contentPackage: "tpkg" });\n');
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "1.0.0" }));
+        writeFileSync(join(dist, "module.zip"), "package");
+        writeFileSync(join(dist, "module.json"), "{}");
+        writeFileSync(join(dir, "build/books.json"), "[]");
+        writeFileSync(join(dir, "build/info-assets.json"), "[]");
+        const name = "tpkg-website-1.0.0.zip";
+        const bytes = Buffer.from("website image fixture");
+        const sidecar = join(website, `${name}.sha256`);
+        const digest = createHash("sha256").update(bytes).digest("hex");
+        const output = join(dir, "output");
+        writeFileSync(join(website, name), bytes);
+        const check = () => {
+            writeFileSync(output, "");
+            return spawnSync("bash", ["-eo", "pipefail", "-c", run], {
+                cwd: dir,
+                env: { ...process.env, KIND: "module", WEBSITE_IMAGES: "true", GITHUB_OUTPUT: output },
+                encoding: "utf8",
+            });
+        };
+        assert.notEqual(check().status, 0, "a missing sidecar must fail");
+        writeFileSync(sidecar, `${digest}  other.zip\n`);
+        assert.notEqual(check().status, 0, "a sidecar naming another file must fail");
+        writeFileSync(sidecar, `${"0".repeat(64)}  ${name}\n`);
+        assert.notEqual(check().status, 0, "a sidecar with another digest must fail");
+        writeFileSync(sidecar, `${digest}  ${name}\n`);
+        const result = check();
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(readFileSync(output, "utf8"), `website=build/website-images/${name}\nwebsite_checksum=build/website-images/${name}.sha256\nchecksum=\n`);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test("release: the checkout takes the bot token and the whole history", () => {
     const checkout = stepsByName(load(GITEA, "release-foundry-package.yml"), "decide").get("Checkout code");
     assert.equal(checkout.with.token, "${{ secrets.RELEASE_BOT_TOKEN }}");
