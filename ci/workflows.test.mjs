@@ -792,15 +792,18 @@ describe("release-foundry-package.yml: the book job", () => {
     });
 });
 
-test("release: website images are built without secrets and required when enabled", () => {
+test("release: website images use only the read-only API token and are required when enabled", () => {
     const workflow = load(GITEA, "release-foundry-package.yml");
     const website = workflow.jobs.website;
     assert.equal(workflow.on.workflow_call.inputs["website-images"].default, false);
     assert.equal(website.if, undefined);
     assert.equal(website.needs, "decide");
-    assert.doesNotMatch(JSON.stringify(website), /secrets\./);
+    assert.deepEqual([...new Set([...JSON.stringify(website).matchAll(/secrets\.([A-Za-z_]+)/g)].map((m) => m[1]))], ["PACKAGE_BUILD_GITHUB_API_TOKEN"]);
     const steps = stepsByName(workflow, "website");
     assert.equal(steps.get("Checkout for website images").with["persist-credentials"], false);
+    for (const name of ["Fetch website dependencies", "Build website images"]) {
+        assert.equal(steps.get(name).env.PACKAGE_BUILD_GITHUB_API_TOKEN, "${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}");
+    }
     assert.match(steps.get("Build website images").run, /npx --no-install package-build website-images --out build\/website-images/);
     assert.equal(steps.get("Hand over website images").with["if-no-files-found"], "error");
     const release = stepsByName(workflow, "release");

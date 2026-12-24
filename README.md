@@ -684,8 +684,7 @@ jobs:
       PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
 ```
 
-The inputs, outputs, build contract, channel rule and asset guard are those of
-the GitHub copy above. The release sequence:
+The release sequence:
 
 1. **Version Packages.** With changesets pending, `actions/version-pr` runs the
    repository's `changeset:version` script on `changeset-release/main` and
@@ -696,10 +695,11 @@ the GitHub copy above. The release sequence:
    pass. Because the bot is a user of the forge, its push starts the
    repository's checks.
 2. **Decide.** With none pending, the job reads the version from
-   `package.json` and computes `v<version>` and its channel exactly as the
-   GitHub copy does. A tag that exists elsewhere means nothing to release. A tag
+   `package.json` and computes `v<version>` and its channel. A tag that exists
+   elsewhere means nothing to release. A tag
    that already names the checked-out commit resumes the release, so a re-run
-   after a failed upload finishes it.
+   after a failed upload finishes it. With `website-images: true`, a published
+   release is complete only when it includes both website assets.
 3. **Books.** When the release is real, a book runner is named and the package declares books
    (`package-build pdf --list-assets` lists at least one), a `book` job builds
    them on the runner named by the `book-runner` input and hands the PDFs to the
@@ -712,10 +712,12 @@ the GitHub copy above. The release sequence:
    when the books need more first. It is called with the same `--out` and
    `--book-version`, so it should end in `package-build pdf`. A package with no
    books, or a caller that names no runner, passes through the job without
-   running a step. The GitHub copy accepts both inputs and ignores them.
+   running a step.
 4. **Build and package.** The same two npm scripts and the same asset guard.
    With `website-images: true`, a separate job without publication credentials
    runs `package-build website-images` and hands its output to the release job.
+   The website job receives only the read-only GitHub API token. The package's
+   `build:deps` script must prepare any interpreter needed by its image recipes.
    The package's `build:pack-release` script must pass `--no-website-images`
    through to a package-build version that supports it. The release requires
    non-empty `<contentPackage>-website-<version>.zip` and

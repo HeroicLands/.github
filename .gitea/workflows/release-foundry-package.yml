@@ -23,8 +23,9 @@ name: Version and Release
 #   * Once the Release is published, `actions/stamp-release-milestone` gives
 #     its pull requests and the issues they close the milestone `v<version>`.
 #     Stamping never fails the release.
-#   * The work uses separate `decide`, `book`, `website` and `release` jobs, so the books can
-#     build on the runner named by `book-runner`. The `release` job repeats the
+#   * Separate `decide`, `book`, `website` and `release` jobs let books build
+#     on `book-runner` and website images build without publication credentials.
+#     The `release` job repeats the
 #     checkout and install, and its "Take the release decision" step republishes
 #     the `decide` job's result under the step id the later steps read.
 #
@@ -194,7 +195,7 @@ jobs:
     #            an artifact. Runs only for a release of a package with books.
     #   website  builds the website image set without publication credentials.
     #   release  builds the package, takes the artifacts and cuts
-    #            the Release. It runs when `book` succeeded or was skipped.
+    #            the Release. It runs when `book` and `website` succeed or are skipped.
     decide:
         # Runs on Gitea only, and only for a repository that has switched
         # releasing on.
@@ -558,10 +559,14 @@ jobs:
 
             - name: Fetch website dependencies
               if: ${{ needs.decide.outputs.release == 'true' && inputs.website-images }}
+              env:
+                  PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
               run: npm run build:deps --if-present
 
             - name: Build website images
               if: ${{ needs.decide.outputs.release == 'true' && inputs.website-images }}
+              env:
+                  PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
               run: |
                   rm -rf build/website-images
                   npx --no-install package-build website-images --out build/website-images
@@ -578,7 +583,7 @@ jobs:
                   retention-days: 3
 
     release:
-        # A plain condition: a failed `book` or `decide` skips this job, and a
+        # A plain condition: a failed `book`, `website` or `decide` skips this job, and a
         # `decide` that decided against releasing does too.
         needs: [decide, book, website]
         if: ${{ needs.decide.outputs.release == 'true' }}
