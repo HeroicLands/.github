@@ -68,7 +68,7 @@ const reusable = {
         // The jobs the workflow splits into; the gate sits on the first, and
         // `book` is a separate job that depends on nothing here.
         giteaJobs: ["decide", "release"],
-        giteaExtraJobs: ["book"],
+        giteaExtraJobs: ["book", "website"],
         giteaGate: `github.server_url != ${HOST} && vars.HL_RELEASE_ENABLED == 'true'`,
         secrets: ["RELEASE_BOT_TOKEN", "GH_RELEASE_TOKEN", "PACKAGE_BUILD_GITHUB_API_TOKEN"],
     },
@@ -141,7 +141,8 @@ test("release: the script names, the asset guard and the release asset list", ()
     // With the books built elsewhere the package script is told to leave them
     // out; without them it is the script as written.
     const packaging = b.get("Package the release");
-    assert.match(packaging.run, /npm run build:pack-release -- --no-pdf/);
+    assert.match(packaging.run, /args\+=\(--no-pdf\)/);
+    assert.match(packaging.run, /args\+=\(--no-website-images\)/);
     assert.match(packaging.run, /^\s*npm run build:pack-release$/m);
 
     const files = (value) => value.split("\n").map((line) => line.trim()).filter(Boolean);
@@ -152,6 +153,8 @@ test("release: the script names, the asset guard and the release asset list", ()
         "${{ steps.assets.outputs.checksum }}",
         "build/dist/icons.zip",
         "build/dist/images.zip",
+        "${{ steps.assets.outputs.website }}",
+        "${{ steps.assets.outputs.website_checksum }}",
         "build/dist/*.info",
         "build/dist/dir",
         "${{ steps.books.outputs.files }}",
@@ -354,6 +357,51 @@ test("release: an advertised index accepts a legacy producer and checks its opti
         assert.match(result.stdout, /content\.jsonl\.sha256/);
         rmSync(join(dir, "build/dist/content.jsonl"));
         assert.notEqual(check().status, 0, "an advertised missing index must fail");
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("release: website assets require a filename-bound checksum", () => {
+    const run = stepsByName(load(GITEA, "release-foundry-package.yml"), "release").get("The assets exist").run;
+    const dir = mkdtempSync(join(tmpdir(), "release-website-guard-"));
+    try {
+        const moduleDir = join(dir, "node_modules/@heroiclands/package-build");
+        const dist = join(dir, "build/dist");
+        const website = join(dir, "build/website-images");
+        mkdirSync(moduleDir, { recursive: true });
+        mkdirSync(dist, { recursive: true });
+        mkdirSync(website, { recursive: true });
+        writeFileSync(join(moduleDir, "package.json"), JSON.stringify({ type: "module", exports: { "./engine/pack-config": "./pack.mjs" } }));
+        writeFileSync(join(moduleDir, "pack.mjs"), 'export const loadPackConfig = () => ({ contentPackage: "tpkg" });\n');
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "1.0.0" }));
+        writeFileSync(join(dist, "module.zip"), "package");
+        writeFileSync(join(dist, "module.json"), "{}");
+        writeFileSync(join(dir, "build/books.json"), "[]");
+        writeFileSync(join(dir, "build/info-assets.json"), "[]");
+        const name = "tpkg-website-1.0.0.zip";
+        const bytes = Buffer.from("website image fixture");
+        const sidecar = join(website, `${name}.sha256`);
+        const digest = createHash("sha256").update(bytes).digest("hex");
+        const output = join(dir, "output");
+        writeFileSync(join(website, name), bytes);
+        const check = () => {
+            writeFileSync(output, "");
+            return spawnSync("bash", ["-eo", "pipefail", "-c", run], {
+                cwd: dir,
+                env: { ...process.env, KIND: "module", WEBSITE_IMAGES: "true", GITHUB_OUTPUT: output },
+                encoding: "utf8",
+            });
+        };
+        assert.notEqual(check().status, 0, "a missing sidecar must fail");
+        writeFileSync(sidecar, `${digest}  other.zip\n`);
+        assert.notEqual(check().status, 0, "a sidecar naming another file must fail");
+        writeFileSync(sidecar, `${"0".repeat(64)}  ${name}\n`);
+        assert.notEqual(check().status, 0, "a sidecar with another digest must fail");
+        writeFileSync(sidecar, `${digest}  ${name}\n`);
+        const result = check();
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(readFileSync(output, "utf8"), `website=build/website-images/${name}\nwebsite_checksum=build/website-images/${name}.sha256\nchecksum=\n`);
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
@@ -713,7 +761,7 @@ describe("release-foundry-package.yml: the book job", () => {
         assert.equal(note.if, undefined);
         assert.ok(work.length > 0);
         for (const step of work) assert.equal(expression(step.if), opted, `"${step.name}" is not gated on the opt-in`);
-        assert.deepEqual([].concat(gitea.jobs.release.needs).sort(), ["book", "decide"]);
+        assert.deepEqual([].concat(gitea.jobs.release.needs).sort(), ["book", "decide", "website"]);
         const release = expression(gitea.jobs.release.if);
         assert.equal(release, "needs.decide.outputs.release == 'true'");
         assert.ok(!/always\(\)|\.result/.test(release), "a skipped need skips the job whatever always() says");
@@ -742,4 +790,25 @@ describe("release-foundry-package.yml: the book job", () => {
             assert.ok(!/\$\{\{/.test(step.run ?? ""), `"${step.name}" interpolates an expression into a shell body`);
         }
     });
+});
+
+test("release: website images use only the read-only API token and are required when enabled", () => {
+    const workflow = load(GITEA, "release-foundry-package.yml");
+    const website = workflow.jobs.website;
+    assert.equal(workflow.on.workflow_call.inputs["website-images"].default, false);
+    assert.equal(website.if, undefined);
+    assert.equal(website.needs, "decide");
+    assert.deepEqual([...new Set([...JSON.stringify(website).matchAll(/secrets\.([A-Za-z_]+)/g)].map((m) => m[1]))], ["PACKAGE_BUILD_GITHUB_API_TOKEN"]);
+    const steps = stepsByName(workflow, "website");
+    assert.equal(steps.get("Checkout for website images").with["persist-credentials"], false);
+    for (const name of ["Fetch website dependencies", "Build website images"]) {
+        assert.equal(steps.get(name).env.PACKAGE_BUILD_GITHUB_API_TOKEN, "${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}");
+    }
+    assert.match(steps.get("Build website images").run, /npx --no-install package-build website-images --out build\/website-images/);
+    assert.equal(steps.get("Hand over website images").with["if-no-files-found"], "error");
+    const release = stepsByName(workflow, "release");
+    assert.equal(release.get("Fetch website images").with.path, "build/website-images");
+    assert.match(release.get("The assets exist").run, /sha256sum --check --strict/);
+    assert.match(release.get("The assets exist").run, /website_checksum/);
+    assert.match(stepsByName(workflow, "decide").get("Decide whether to release").run, /\$website \+ "\.sha256"/);
 });

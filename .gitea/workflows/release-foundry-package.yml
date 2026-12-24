@@ -23,8 +23,9 @@ name: Version and Release
 #   * Once the Release is published, `actions/stamp-release-milestone` gives
 #     its pull requests and the issues they close the milestone `v<version>`.
 #     Stamping never fails the release.
-#   * The work is three jobs, `decide`, `book` and `release`, so the books can
-#     build on the runner named by `book-runner`. The `release` job repeats the
+#   * Separate `decide`, `book`, `website` and `release` jobs let books build
+#     on `book-runner` and website images build without publication credentials.
+#     The `release` job repeats the
 #     checkout and install, and its "Take the release decision" step republishes
 #     the `decide` job's result under the step id the later steps read.
 #
@@ -106,6 +107,13 @@ on:
                 required: false
                 default: ""
                 type: string
+            website-images:
+                description: >-
+                    Build and attach the website image ZIP and its checksum in
+                    a separate job without publication credentials.
+                required: false
+                default: false
+                type: boolean
             book-runner:
                 description: >-
                     The runner label the book job runs on, such as `book`, the
@@ -178,15 +186,16 @@ on:
 
 
 jobs:
-    # Three jobs, so the books can build on their own runner:
+    # Separate jobs let the books and website images build independently:
     #
     #   decide   the version pull request, the release decision, and whether the
     #            package declares books. Cheap, and the only job that runs on
     #            an ordinary push.
     #   book     builds the books on `inputs.book-runner` and hands them over as
     #            an artifact. Runs only for a release of a package with books.
-    #   release  builds the package, takes the books from the artifact and cuts
-    #            the Release. It runs when `book` succeeded or was skipped.
+    #   website  builds the website image set without publication credentials.
+    #   release  builds the package, takes the artifacts and cuts
+    #            the Release. It runs when `book` and `website` succeed or are skipped.
     decide:
         # Runs on Gitea only, and only for a repository that has switched
         # releasing on.
@@ -284,6 +293,8 @@ jobs:
             - name: Decide whether to release
               id: decide
               if: steps.changesets.outputs['has-changesets'] == 'false'
+              env:
+                  WEBSITE_IMAGES: ${{ inputs.website-images }}
               run: |
                   VERSION=$(node -p "require('./package.json').version")
                   TAG="v$VERSION"
@@ -383,12 +394,18 @@ jobs:
                           rel=$(curl -fsS -H "Accept: application/vnd.github+json" \
                                 "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/$TAG" 2>/dev/null || true)
                           kind="${{ inputs.package-kind }}"
-                          if [ -n "$rel" ] && printf '%s' "$rel" | jq -e --arg kind "$kind" '
+                          website_name=""
+                          if [ "$WEBSITE_IMAGES" = "true" ]; then
+                              package=$(node --input-type=module -e 'import { loadPackConfig } from "@heroiclands/package-build/engine/pack-config"; const name = loadPackConfig().contentPackage; if (!/^[a-z0-9-]+$/.test(name ?? "")) process.exit(1); console.log(name)')
+                              website_name="${package}-website-${VERSION}.zip"
+                          fi
+                          if [ -n "$rel" ] && printf '%s' "$rel" | jq -e --arg kind "$kind" --arg website "$website_name" '
                                 (.draft | not)
                                 and (.assets | length > 0)
                                 and all(.assets[]; .state == "uploaded")
                                 and any(.assets[]; .name == ($kind + ".zip"))
-                                and any(.assets[]; .name == ($kind + ".json"))' >/dev/null; then
+                                and any(.assets[]; .name == ($kind + ".json"))
+                                and ($website == "" or (any(.assets[]; .name == $website) and any(.assets[]; .name == ($website + ".sha256"))))' >/dev/null; then
                               echo "$TAG is already published on GitHub with all its assets — nothing to do."
                               echo "release=false" >> "$GITHUB_OUTPUT"
                               exit 0
@@ -513,10 +530,62 @@ jobs:
                   if-no-files-found: error
                   retention-days: 3
 
+    website:
+        needs: decide
+        runs-on: ubuntu-latest
+        steps:
+            - name: Note whether website images are enabled
+              env:
+                  ENABLED: ${{ needs.decide.outputs.release == 'true' && inputs.website-images }}
+              run: |
+                  echo "Website images enabled: $ENABLED"
+
+            - name: Checkout for website images
+              if: ${{ needs.decide.outputs.release == 'true' && inputs.website-images }}
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  persist-credentials: false
+
+            - name: Setup Node for website images
+              if: ${{ needs.decide.outputs.release == 'true' && inputs.website-images }}
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version: ${{ inputs.node-version || vars.CI_NODE_VERSION || '24' }}
+                  cache: npm
+
+            - name: Install website dependencies
+              if: ${{ needs.decide.outputs.release == 'true' && inputs.website-images }}
+              run: npm ci
+
+            - name: Fetch website dependencies
+              if: ${{ needs.decide.outputs.release == 'true' && inputs.website-images }}
+              env:
+                  PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
+              run: npm run build:deps --if-present
+
+            - name: Build website images
+              if: ${{ needs.decide.outputs.release == 'true' && inputs.website-images }}
+              env:
+                  PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
+              run: |
+                  rm -rf build/website-images
+                  npx --no-install package-build website-images --out build/website-images
+
+            - name: Hand over website images
+              if: ${{ needs.decide.outputs.release == 'true' && inputs.website-images }}
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: release-website-images
+                  path: |
+                      build/website-images/*-website-*.zip
+                      build/website-images/*-website-*.zip.sha256
+                  if-no-files-found: error
+                  retention-days: 3
+
     release:
-        # A plain condition: a failed `book` or `decide` skips this job, and a
+        # A plain condition: a failed `book`, `website` or `decide` skips this job, and a
         # `decide` that decided against releasing does too.
-        needs: [decide, book]
+        needs: [decide, book, website]
         if: ${{ needs.decide.outputs.release == 'true' }}
         runs-on: ubuntu-latest
 
@@ -594,10 +663,14 @@ jobs:
               if: steps.decide.outputs.release == 'true'
               env:
                   BOOKS_PREBUILT: ${{ needs.decide.outputs.books == 'true' }}
+                  WEBSITE_IMAGES: ${{ inputs.website-images }}
                   PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
               run: |
-                  if [ "$BOOKS_PREBUILT" = "true" ]; then
-                      npm run build:pack-release -- --no-pdf
+                  args=()
+                  if [ "$BOOKS_PREBUILT" = "true" ]; then args+=(--no-pdf); fi
+                  if [ "$WEBSITE_IMAGES" = "true" ]; then args+=(--no-website-images); fi
+                  if [ ${#args[@]} -gt 0 ]; then
+                      npm run build:pack-release -- "${args[@]}"
                   else
                       npm run build:pack-release
                   fi
@@ -608,6 +681,13 @@ jobs:
               with:
                   name: release-books
                   path: build/dist
+
+            - name: Fetch website images
+              if: steps.decide.outputs.release == 'true' && inputs.website-images
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+              with:
+                  name: release-website-images
+                  path: build/website-images
 
             # The books the package declares, as paths the build writes them
             # to, from the one place that owns the naming rule. The list is the
@@ -706,6 +786,7 @@ jobs:
               if: steps.decide.outputs.release == 'true'
               env:
                   KIND: ${{ inputs.package-kind }}
+                  WEBSITE_IMAGES: ${{ inputs.website-images }}
               run: |
                   missing=0
                   for asset in "build/dist/$KIND.zip" "build/dist/$KIND.json"; do
@@ -770,7 +851,27 @@ jobs:
                       fi
                   done < build/info-assets.txt
 
+                  website_asset=""
+                  website_checksum=""
+                  if [ "$WEBSITE_IMAGES" = "true" ]; then
+                      package=$(node --input-type=module -e 'import { loadPackConfig } from "@heroiclands/package-build/engine/pack-config"; const name = loadPackConfig().contentPackage; if (!/^[a-z0-9-]+$/.test(name ?? "")) process.exit(1); console.log(name)')
+                      version=$(node -p "require('./package.json').version")
+                      website_asset="build/website-images/${package}-website-${version}.zip"
+                      website_checksum="$website_asset.sha256"
+                      if [ ! -s "$website_asset" ] || [ ! -s "$website_checksum" ] || ! node -e '
+                          const fs = require("node:fs");
+                          const [file, name] = process.argv.slice(1);
+                          const text = fs.readFileSync(file, "utf8");
+                          if (!/^[0-9a-f]{64}  [^\n]+\n$/.test(text) || text.slice(66, -1) !== name) process.exit(1);
+                      ' "$website_checksum" "$(basename "$website_asset")" || ! (cd build/website-images && sha256sum --check --strict -- "$(basename "$website_checksum")"); then
+                          echo "::error::The website image ZIP or its checksum is missing, empty or invalid."
+                          missing=1
+                      fi
+                  fi
                   [ "$missing" -eq 0 ] || exit 1
+                  if [ "$WEBSITE_IMAGES" = "true" ]; then
+                      printf 'website=%s\nwebsite_checksum=%s\n' "$website_asset" "$website_checksum" >> "$GITHUB_OUTPUT"
+                  fi
                   printf 'checksum=%s\n' "$checksum_asset" >> "$GITHUB_OUTPUT"
                   ls -l "build/dist/$KIND.zip" "build/dist/$KIND.json" ${index_asset:+"$index_asset"} ${checksum_asset:+"$checksum_asset"} ${book_assets[@]+"${book_assets[@]}"}
 
@@ -816,6 +917,8 @@ jobs:
                       ${{ steps.assets.outputs.checksum }}
                       build/dist/icons.zip
                       build/dist/images.zip
+                      ${{ steps.assets.outputs.website }}
+                      ${{ steps.assets.outputs.website_checksum }}
                       build/dist/*.info
                       build/dist/dir
                       ${{ steps.books.outputs.files }}
