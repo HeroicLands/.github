@@ -1,6 +1,6 @@
 name: Publish pictures to the CDN
 
-# Upload every picture a package has to the CDN and publish the art the package
+# Publish a release's website image ZIP to the CDN and the art the package
 # leaves out as a named asset set, with `package-build cdn publish`. Called as
 # `HeroicLands/.github/.gitea/workflows/publish-package-cdn.yml@main`, or
 # dispatched by hand in a package repository that carries a thin caller.
@@ -8,9 +8,14 @@ name: Publish pictures to the CDN
 # It runs only when someone starts it: no build or release runs it. It has no
 # GitHub counterpart; the CDN credentials live on this forge.
 #
-# The calling repository's `package-build` is the one that runs, so the
-# package's `packageBuild.assetTransform` and `shippingLicenses` decide what
-# uploads. `--dry-run` lists what would upload and writes nothing.
+# The operator names a release tag and pastes the SHA-256 of that release's
+# website ZIP, the hash in the `.sha256` file attached beside it. The job checks
+# out the tag as data and installs and runs nothing from it. The trusted helper
+# downloads `<contentPackage>-website-<version>.zip` from the release GitHub
+# holds for that tag in the caller's mirror, the GitHub repository with the
+# caller's own full name, and checks it against the pasted hash. Only then does
+# the package-build locked in `actions/cdn-publisher` get the CDN credentials.
+# `--dry-run` lists what would upload and writes nothing.
 
 on:
     workflow_call:
@@ -19,6 +24,14 @@ on:
                 description: Internal atlas storage or public Cloudflare R2.
                 required: false
                 default: internal
+                type: string
+            tag:
+                description: The release tag whose website image ZIP is published, such as `v1.4.2`.
+                required: true
+                type: string
+            checksum:
+                description: The SHA-256 of the release's website image ZIP, from its `.sha256` file.
+                required: true
                 type: string
             set:
                 description: >-
@@ -56,6 +69,12 @@ on:
             CDN_SECRET_ACCESS_KEY:
                 description: The secret access key paired with the access key id.
                 required: false
+            PACKAGE_BUILD_GITHUB_API_TOKEN:
+                description: >-
+                    A read-only GitHub token that raises the API rate limit for
+                    the release download. The helper sends it only to
+                    `https://api.github.com`. Optional.
+                required: false
     workflow_dispatch:
         inputs:
             dest:
@@ -64,6 +83,14 @@ on:
                 default: internal
                 type: choice
                 options: [internal, cloudflare]
+            tag:
+                description: The release tag whose website image ZIP is published, such as `v1.4.2`.
+                required: true
+                type: string
+            checksum:
+                description: The SHA-256 of the release's website image ZIP, from its `.sha256` file.
+                required: true
+                type: string
             set:
                 description: The set file's name under the package's CDN root, such as `alt-art.json`.
                 required: true
@@ -101,17 +128,35 @@ jobs:
             cancel-in-progress: false
 
         steps:
-            - name: Checkout code
+            # Inputs reach every script through the environment, never through
+            # interpolation into it.
+            - name: Check the release inputs
+              env:
+                  RELEASE_TAG: ${{ inputs.tag }}
+                  RELEASE_CHECKSUM: ${{ inputs.checksum }}
+              run: |
+                  if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+                      echo "::error::The tag must be a release tag such as v1.4.2."
+                      exit 1
+                  fi
+                  if ! [[ "$RELEASE_CHECKSUM" =~ ^[[:space:]]*[0-9A-Fa-f]{64}[[:space:]]*$ ]]; then
+                      echo "::error::The checksum must be the 64-digit SHA-256 from the website ZIP's .sha256 file."
+                      exit 1
+                  fi
+
+            # The release tree supplies the package's YAML configuration and its
+            # notes as data. Nothing is installed or run from it.
+            - name: Checkout the release tag
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  ref: refs/tags/${{ inputs.tag }}
+                  path: release
+                  persist-credentials: false
 
             - name: Setup Node.js
               uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
               with:
                   node-version: ${{ inputs.node-version || vars.CI_NODE_VERSION || '24' }}
-                  cache: npm
-
-            - name: Install dependencies
-              run: npm ci --no-audit --no-fund
 
             - name: Checkout trusted CDN transport adapter
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -119,15 +164,28 @@ jobs:
                   repository: HeroicLands/.github
                   github-server-url: https://git.pupluppy.org
                   # Commit and review the helper first; advance both workflow pins together.
-                  ref: 30013f1c51f6b593d39730d285c891dfeaf83145
+                  ref: a107317119e2a8669ec541bd02a01d596469752d
                   path: trusted-cdn
                   persist-credentials: false
 
-            # Inputs reach the script through the environment, never through
-            # interpolation into it.
+            - name: Install the pinned publisher
+              run: npm ci --ignore-scripts --no-audit --no-fund --prefix trusted-cdn/actions/cdn-publisher
+
+            # The mirror comes from the runner's repository name, never an input.
+            - name: Download and verify the website ZIP
+              env:
+                  RELEASE_REPOSITORY: ${{ github.repository }}
+                  RELEASE_TAG: ${{ inputs.tag }}
+                  RELEASE_CHECKSUM: ${{ inputs.checksum }}
+                  PACKAGE_BUILD_GITHUB_API_TOKEN: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
+              run: node trusted-cdn/actions/internal-site-deploy/publish.mjs cdn-fetch release website-release
+
             - name: Publish the pictures
               env:
                   CDN_DEST: ${{ inputs.dest || 'internal' }}
+                  RELEASE_REPOSITORY: ${{ github.repository }}
+                  RELEASE_TAG: ${{ inputs.tag }}
+                  RELEASE_CHECKSUM: ${{ inputs.checksum }}
                   PREVIEW_SSH_PRIVATE_KEY: ${{ secrets.PREVIEW_SSH_PRIVATE_KEY }}
                   SET: ${{ inputs.set }}
                   SET_NAME: ${{ inputs.name }}
@@ -136,4 +194,4 @@ jobs:
                   CDN_BUCKET: ${{ secrets.CDN_BUCKET }}
                   CDN_ACCESS_KEY_ID: ${{ secrets.CDN_ACCESS_KEY_ID }}
                   CDN_SECRET_ACCESS_KEY: ${{ secrets.CDN_SECRET_ACCESS_KEY }}
-              run: node trusted-cdn/actions/internal-site-deploy/publish.mjs cdn
+              run: node trusted-cdn/actions/internal-site-deploy/publish.mjs cdn release website-release

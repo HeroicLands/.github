@@ -42,6 +42,8 @@ jobs:
                   fi
                   rsync --version
             - run: npm ci --prefix ci
+            # The CDN tests run the pinned publisher on a fixture ZIP.
+            - run: npm ci --ignore-scripts --no-audit --no-fund --prefix actions/cdn-publisher
             - run: sh ci/githooks.test.sh
             - run: node --test ci/*.test.mjs
             - run: node --test actions/*/*.test.mjs

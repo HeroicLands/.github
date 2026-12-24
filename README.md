@@ -1825,8 +1825,12 @@ consumes pages already built by the caller and publishes only their package
 prefix to atlas. Building and manual CDN publication remain separate. Existing
 public release deployment continues through Cloudflare Pages.
 
-The manual [CDN workflow](.gitea/workflows/publish-package-cdn.yml) accepts
-`dest: internal` (default) or `dest: cloudflare`. Internal writes use the named
-`PREVIEW_SSH_PRIVATE_KEY`; public writes use the existing R2 secrets. See the
+The manual [CDN workflow](.gitea/workflows/publish-package-cdn.yml) publishes
+one release's website image ZIP. The operator gives the release `tag` and pastes
+the ZIP's SHA-256 as `checksum`. The ZIP comes from that release on the
+caller's GitHub mirror, the repository with the caller's own full name, and must
+carry the exact name `<contentPackage>-website-<version>.zip`. It accepts `dest: internal` (default) or
+`dest: cloudflare`. Internal writes use the named `PREVIEW_SSH_PRIVATE_KEY`;
+public writes use the existing R2 secrets. See the
 [publishing guide](docs/internal-site-publishing.md) for caller inputs, the
 artifact/receipt format, credential setup and scoped developer checks.

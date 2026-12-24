@@ -130,11 +130,67 @@ outputs.
 
 ## Manual CDN publication
 
-Run `.gitea/workflows/publish-package-cdn.yml` separately. Its `dest` input is
-`internal` by default; select `cloudflare` explicitly for public R2 publication.
-The existing set/name, transforms and dry-run semantics remain package-build's
-responsibility. Consume a normally released package-build supporting
-`cdn publish --dest`; there is no unpublished dependency override.
+Run `.gitea/workflows/publish-package-cdn.yml` separately. Neither site
+building nor page deployment starts it. It publishes the website image ZIP that
+a release attaches, `<package>-website-<version>.zip`, together with the
+`.sha256` file beside it. Here `<package>` is the `contentPackage` that the
+release's `package-build.config.yaml` declares.
+
+The release comes from the caller's GitHub mirror. The mirror is the GitHub
+repository with the same full name as the forge repository that runs the job,
+such as `HeroicLands/thalorna`. The workflow takes that name from the runner's
+`github.repository` and passes it to the helper as `RELEASE_REPOSITORY`. No
+input names a repository, so an operator cannot point the job at another one.
+
+The operator supplies two release inputs:
+
+- `tag`: the release tag, such as `v1.4.2`.
+- `checksum`: the 64-digit SHA-256 of the website ZIP. Copy it from the first
+  field of the release's `.sha256` asset.
+
+The `dest` input is `internal` by default; select `cloudflare` explicitly for
+public R2 publication. `set`, `name` and `dry-run` pass through to
+`package-build cdn publish`, which keeps its set and dry-run semantics. A dry
+run lists what would upload and writes nothing.
+
+The job runs no code from the release. It checks out the tag into `release/`
+as data, without installing its dependencies. The trusted helper then works in
+these steps:
+
+1. `npm ci --ignore-scripts` installs the package-build pinned by
+   `actions/cdn-publisher/package-lock.json`. Install scripts stay disabled.
+2. `publish.mjs cdn-fetch` reads the release's `package.json` as data. Its
+   `repository.url` must name the mirror, and its version must match the tag.
+   The pinned package-build's own configuration loader reads `contentPackage`
+   in a child process that holds no credential. Together they give the exact
+   ZIP name.
+3. `cdn-fetch` asks GitHub for the release of the tag in the mirror. The release
+   must be published, carry that tag, and belong to the mirror. The ZIP and its
+   `.sha256` must be attached to that release under their exact names. Each
+   asset's API address must sit under the mirror, and each download address
+   must name the mirror, the tag and the asset. The helper downloads both into
+   `website-release/`. The ZIP must hash to `checksum`, and the `.sha256` file
+   must record the same hash and the same name.
+4. `publish.mjs cdn` repeats the release tree checks. It requires
+   `website-release/` to hold exactly the expected ZIP and its `.sha256`, and
+   checks the ZIP against `checksum` again. It then runs the pinned publisher in
+   `release/` with `--zip`. Only this step receives CDN credentials.
+
+A matching checksum identifies the bytes. The mirror, tag and asset checks
+establish that those bytes are the website ZIP of that release.
+
+The helper refuses a release tree that holds `package-build.config.mjs`,
+`.env` or `.env.local`, or that holds no YAML configuration or two of them. An
+`.mjs` configuration is code, and the environment files would change the
+publisher's settings. A `package.json` that names another repository stops the
+job. So do a draft release, a release or asset from another repository or tag,
+a ZIP under any other name, a missing asset and a hash mismatch. Each of these
+stops the job before any CDN credential is used.
+
+`PACKAGE_BUILD_GITHUB_API_TOKEN` is optional and read-only. Pass it by name to
+raise GitHub's API rate limit. The helper sends it only to
+`https://api.github.com`. The asset download that GitHub redirects to receives
+no token.
 
 For internal writes, pass `PREVIEW_SSH_PRIVATE_KEY` by name. The adapter creates
 a private pinned SSH alias and sets `CDN_INTERNAL_DESTINATION` to
@@ -146,22 +202,29 @@ For `dest: cloudflare`, pass `CDN_ENDPOINT`, `CDN_BUCKET`,
 `CDN_ACCESS_KEY_ID` and `CDN_SECRET_ACCESS_KEY` by name. They are optional in the
 shared workflow declaration because only Cloudflare requires them; the publisher
 checks the selected backend's requirements. The internal key is not forwarded
-to the Cloudflare publisher. Neither site building nor page deployment starts
-this manual CDN workflow.
+to the Cloudflare publisher.
 
 ## Developer checks
 
 The helper uses only built-in Node modules. The real local transfer fixture
 also requires `rsync`; the parity workflow installs it when the job image lacks
-it. Workflow fixtures use the scoped `ci` dependency manifest:
+it. Workflow fixtures use the scoped `ci` dependency manifest. The CDN fixtures
+also need the pinned publisher, installed with install scripts disabled:
 
 ```bash
 npm ci --prefix ci
-node --test ci/internal-site-deploy.test.mjs ci/workflows.test.mjs
+npm ci --ignore-scripts --no-audit --no-fund --prefix actions/cdn-publisher
+node --test ci/internal-site-deploy.test.mjs ci/cdn-release.test.mjs ci/workflows.test.mjs
 ```
+
+The CDN fixtures run the pinned publisher on a website ZIP it writes itself.
+They dry-run that ZIP to both destinations with no credential in the
+publisher's environment. A preloaded module answers every request offline, and
+the fixtures check that the dry run only reads the CDN.
 
 Fixtures exercise artifact rejection, actual local rsync deletion, monotonic
 publication and HTTPS completion readback, abort/SIGTERM process-group cleanup,
-pinned-key cleanup, manual destinations and the shared workflow contract. The
-nested deletion fixture runs the sender's own generated file inventory. They do
-not deploy pages or contact atlas, Gitea or Cloudflare.
+pinned-key cleanup, manual destinations, release ZIP verification and the
+shared workflow contract. The nested deletion fixture runs the sender's own
+generated file inventory. They do not deploy pages or contact atlas, Gitea,
+GitHub or Cloudflare.

@@ -15,9 +15,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isEntryPoint } from "../lib/entry.mjs";
 
 export const RECEIPT = ".preview-publication.json";
@@ -291,10 +291,7 @@ export async function prepareLock(lockPath) {
 export function contextFor({ package: pkg, sourceSha, mode }) {
     packageName(pkg);
     if (mode !== undefined) throw new Error("invalid publication mode");
-    if (
-        typeof sourceSha !== "string" ||
-        !SHA.test(sourceSha)
-    )
+    if (typeof sourceSha !== "string" || !SHA.test(sourceSha))
         throw new Error("invalid trusted publication context");
     return {
         package: pkg,
@@ -645,6 +642,13 @@ export const PUBLISHER = fileURLToPath(
         import.meta.url,
     ),
 );
+/** The pinned package-build's configuration loader, which names the content package. */
+export const PACK_CONFIG = fileURLToPath(
+    new URL(
+        "../cdn-publisher/node_modules/@heroiclands/package-build/engine/pack-config.mjs",
+        import.meta.url,
+    ),
+);
 const GITHUB_API = "https://api.github.com";
 const USER_AGENT = "heroiclands-cdn-publisher";
 // package-build loads code from an `.mjs` configuration and settings from the
@@ -680,25 +684,46 @@ export function releaseChecksum(value) {
 }
 
 /**
- * Read a release checkout as data: its GitHub repository and its version. The
- * tree must hold a YAML configuration and no file that makes package-build load
- * code or settings from it.
+ * The GitHub mirror of the forge repository the run belongs to. The workflow
+ * sets `RELEASE_REPOSITORY` from the runner's own `github.repository`, never
+ * from an input, and the mirror on GitHub carries the same full name.
  */
-export async function readReleaseTree(root, tag) {
+export function releaseRepository(value) {
+    try {
+        repositoryName(value);
+    } catch {
+        throw new Error(
+            "RELEASE_REPOSITORY must be the forge repository HeroicLands/<name>, which names its GitHub mirror",
+        );
+    }
+    const [owner, repo] = value.split("/");
+    return { owner, repo };
+}
+
+/**
+ * Read a release checkout as data: its version and its YAML configuration. The
+ * tree's `package.json` must name the trusted GitHub mirror `repository`, and
+ * the tree must hold exactly one YAML configuration and no file that makes
+ * package-build load code or settings from it.
+ */
+export async function readReleaseTree(root, tag, repository) {
+    const { owner, repo } = releaseRepository(repository);
     const stat = await fs.lstat(root).catch(() => null);
     if (!stat?.isDirectory() || stat.isSymbolicLink())
         throw new Error("the release tree must be a real directory");
     for (const name of CODE_BEARING_RELEASE_FILES)
         if (await exists(path.join(root, name)))
             throw new Error(`the release tree carries ${name}, which the CDN publisher refuses`);
-    let configs = 0;
+    const configs = [];
     for (const name of YAML_CONFIGS) {
         const config = await fs.lstat(path.join(root, name)).catch(() => null);
         if (!config) continue;
         if (!config.isFile()) throw new Error(`${name} in the release tree is not a regular file`);
-        configs++;
+        configs.push(name);
     }
-    if (configs === 0) throw new Error("the release tree has no package-build.config.yaml");
+    if (configs.length === 0) throw new Error("the release tree has no package-build.config.yaml");
+    if (configs.length > 1)
+        throw new Error(`the release tree carries both ${configs.join(" and ")}`);
     let pkg;
     try {
         pkg = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
@@ -714,9 +739,82 @@ export async function readReleaseTree(root, tag) {
     const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(url);
     if (!match || [match[1], match[2]].some((part) => part === "." || part === ".."))
         throw new Error("package.json repository.url must be https://github.com/<owner>/<repo>");
+    // GitHub matches owner and repository names without regard to case.
+    if (`${match[1]}/${match[2]}`.toLowerCase() !== `${owner}/${repo}`.toLowerCase())
+        throw new Error(
+            `the release tree's package.json names ${match[1]}/${match[2]}, not the GitHub mirror ${owner}/${repo}`,
+        );
     if (typeof pkg.version !== "string" || `v${pkg.version}` !== tag)
         throw new Error(`the release tree's package.json version is not ${tag}`);
-    return { owner: match[1], repo: match[2], version: pkg.version };
+    return {
+        owner,
+        repo,
+        version: pkg.version,
+        config: path.resolve(root, configs[0]),
+    };
+}
+
+/**
+ * The content package a release tree's YAML configuration declares, read by the
+ * pinned package-build's own loader so it is the name the publisher uses. The
+ * loader runs in a child process with no credential in its environment.
+ */
+export async function releaseContentPackage(root, config, { signal } = {}) {
+    if (!(await exists(PACK_CONFIG)))
+        throw new Error(
+            "the pinned publisher is not installed: run npm ci --ignore-scripts --prefix actions/cdn-publisher",
+        );
+    const script =
+        "const { loadPackConfig } = await import(process.argv[1]);" +
+        'process.stdout.write(String(loadPackConfig().contentPackage ?? ""));';
+    const stdout = await new Promise((resolve, reject) => {
+        execFile(
+            process.execPath,
+            ["--input-type=module", "-e", script, pathToFileURL(PACK_CONFIG).href],
+            {
+                cwd: path.resolve(root),
+                env: {
+                    PATH: process.env.PATH,
+                    LANG: "C.UTF-8",
+                    PACKAGE_BUILD_CONFIG: config,
+                },
+                timeout: 60000,
+                maxBuffer: 64 * 1024,
+                signal,
+            },
+            (error, out) =>
+                error ?
+                    reject(
+                        new Error("the release tree's package-build configuration cannot be read"),
+                    )
+                :   resolve(out),
+        );
+    });
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(stdout))
+        throw new Error("the release tree's contentPackage is not a package name");
+    return stdout;
+}
+
+/**
+ * Everything the CDN commands establish before they touch the network or a
+ * credential: the release tag, the pasted checksum, the trusted GitHub mirror,
+ * and the exact website ZIP basename, `<contentPackage>-website-<version>.zip`.
+ */
+export async function releaseWebsite({ root, env, signal }) {
+    const tag = releaseTag(env.RELEASE_TAG);
+    const checksum = releaseChecksum(env.RELEASE_CHECKSUM);
+    const tree = await readReleaseTree(root, tag, env.RELEASE_REPOSITORY);
+    const contentPackage = await releaseContentPackage(root, tree.config, {
+        signal,
+    });
+    return {
+        tag,
+        checksum,
+        owner: tree.owner,
+        repo: tree.repo,
+        version: tree.version,
+        zipName: `${contentPackage}-website-${tree.version}.zip`,
+    };
 }
 
 /** Check a `.sha256` file's text: one `<hash>  <name>` line recording `checksum`. */
@@ -786,8 +884,11 @@ async function downloadAsset({ owner, repo, asset, file, token, fetchImpl, signa
 
 /**
  * Download a release's website image ZIP and its `.sha256` from GitHub into the
- * empty directory `out`. The ZIP must hash to `RELEASE_CHECKSUM`, and the
- * `.sha256` file must record the same hash. Nothing in the release tree runs.
+ * empty directory `out`. The release is the one GitHub holds for `RELEASE_TAG`
+ * in the trusted mirror, and both assets must be attached to that release under
+ * the exact names the package requires. The ZIP must hash to
+ * `RELEASE_CHECKSUM`, and the `.sha256` file must record the same hash and the
+ * same name. Nothing in the release tree runs.
  */
 export async function fetchWebsiteRelease({
     root = "release",
@@ -796,9 +897,11 @@ export async function fetchWebsiteRelease({
     fetchImpl = fetch,
     signal,
 } = {}) {
-    const tag = releaseTag(env.RELEASE_TAG);
-    const checksum = releaseChecksum(env.RELEASE_CHECKSUM);
-    const { owner, repo, version } = await readReleaseTree(root, tag);
+    const { tag, checksum, owner, repo, zipName } = await releaseWebsite({
+        root,
+        env,
+        signal,
+    });
     const token = env.PACKAGE_BUILD_GITHUB_API_TOKEN?.trim() ?? "";
     let response;
     try {
@@ -818,24 +921,38 @@ export async function fetchWebsiteRelease({
             `GitHub has no release ${tag} for ${owner}/${repo} (HTTP ${response.status})`,
         );
     const release = await boundedJson(response, MAX_RELEASE_JSON_BYTES, "GitHub release");
-    if (release?.tag_name !== tag || release.draft !== false || !Array.isArray(release.assets))
-        throw new Error(`${tag} is not a published GitHub release`);
-    const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const pattern = new RegExp(`^[a-z0-9][a-z0-9-]*-website-${escaped}\\.zip$`);
-    const zips = release.assets.filter((asset) => pattern.test(asset?.name ?? ""));
-    if (zips.length !== 1)
-        throw new Error(`${tag} must carry exactly one website image ZIP for ${version}`);
-    const zip = zips[0];
-    const sum = release.assets.find((asset) => asset?.name === `${zip.name}.sha256`);
-    if (!sum) throw new Error(`${tag} has no ${zip.name}.sha256`);
+    const api = `${GITHUB_API}/repos/${owner}/${repo}`;
+    // GitHub answers with its own capitalization of the owner and repository.
+    const same = (actual, expected) =>
+        typeof actual === "string" && actual.toLowerCase() === expected.toLowerCase();
+    if (
+        release?.tag_name !== tag ||
+        release.draft !== false ||
+        !Array.isArray(release.assets) ||
+        !Number.isSafeInteger(release.id) ||
+        !same(release.url, `${api}/releases/${release.id}`)
+    )
+        throw new Error(`${tag} is not a published GitHub release of ${owner}/${repo}`);
+    const named = (name) => {
+        const found = release.assets.filter((asset) => asset?.name === name);
+        if (found.length !== 1) throw new Error(`${tag} on ${owner}/${repo} has no ${name}`);
+        return found[0];
+    };
+    const zip = named(zipName);
+    const sum = named(`${zipName}.sha256`);
     for (const asset of [zip, sum])
         if (
             asset.state !== "uploaded" ||
             !Number.isSafeInteger(asset.id) ||
             !Number.isSafeInteger(asset.size) ||
-            asset.size <= 0
+            asset.size <= 0 ||
+            !same(asset.url, `${api}/releases/assets/${asset.id}`) ||
+            !same(
+                asset.browser_download_url,
+                `https://github.com/${owner}/${repo}/releases/download/${tag}/${asset.name}`,
+            )
         )
-            throw new Error(`${asset.name} is not a complete release asset`);
+            throw new Error(`${asset.name} is not a complete asset of ${owner}/${repo} ${tag}`);
     if (sum.size > MAX_CHECKSUM_FILE_BYTES) throw new Error(`${sum.name} is too large`);
     await fs.mkdir(out, { recursive: true, mode: 0o755 });
     if ((await fs.readdir(out)).length > 0)
@@ -860,27 +977,30 @@ export async function fetchWebsiteRelease({
 
 /**
  * The downloaded website ZIP, checked again against `RELEASE_CHECKSUM` before
- * any CDN credential reaches the publisher. `dir` holds the ZIP and its
+ * any CDN credential reaches the publisher. `dir` holds `zipName` and its
  * `.sha256` and nothing else.
  */
-export async function verifiedWebsiteZip(dir, checksum) {
+export async function verifiedWebsiteZip(dir, checksum, zipName) {
     const entries = await fs.readdir(dir).catch(() => {
         throw new Error("the website download directory is missing");
     });
-    const zips = entries.filter((name) => name.endsWith(".zip"));
-    if (zips.length !== 1 || entries.length !== 2 || !entries.includes(`${zips[0]}.sha256`))
-        throw new Error("the website download directory must hold one ZIP and its .sha256");
-    const zip = path.resolve(dir, zips[0]);
+    if (
+        entries.length !== 2 ||
+        !entries.includes(zipName) ||
+        !entries.includes(`${zipName}.sha256`)
+    )
+        throw new Error(`the website download directory must hold ${zipName} and its .sha256`);
+    const zip = path.resolve(dir, zipName);
     for (const file of [zip, `${zip}.sha256`]) {
         const stat = await fs.lstat(file);
         if (!stat.isFile() || stat.nlink !== 1)
             throw new Error(`${path.basename(file)} is not a regular file`);
     }
-    checkChecksumFile(await fs.readFile(`${zip}.sha256`, "utf8"), zips[0], checksum);
+    checkChecksumFile(await fs.readFile(`${zip}.sha256`, "utf8"), zipName, checksum);
     const hash = createHash("sha256");
     for await (const chunk of (await fs.open(zip)).createReadStream()) hash.update(chunk);
     if (hash.digest("hex") !== checksum)
-        throw new Error(`${zips[0]} does not match RELEASE_CHECKSUM`);
+        throw new Error(`${zipName} does not match RELEASE_CHECKSUM`);
     return zip;
 }
 
@@ -901,10 +1021,8 @@ export async function runCdn({
     if (!["internal", "cloudflare"].includes(dest)) throw new Error("invalid CDN destination");
     if (!env.SET || !env.SET_NAME || !["true", "false"].includes(env.DRY_RUN || "false"))
         throw new Error("invalid manual CDN inputs");
-    const tag = releaseTag(env.RELEASE_TAG);
-    const checksum = releaseChecksum(env.RELEASE_CHECKSUM);
-    await readReleaseTree(root, tag);
-    const zip = await verifiedWebsiteZip(website, checksum);
+    const { checksum, zipName } = await releaseWebsite({ root, env, signal });
+    const zip = await verifiedWebsiteZip(website, checksum, zipName);
     const args = [
         publisher,
         "cdn",
@@ -992,7 +1110,8 @@ PUBLICATION_PACKAGE. Pages are not counted against any bound.
 
 The release root is a checkout of the release tag and defaults to release; the
 website directory defaults to website-release. Both CDN commands require
-RELEASE_TAG and RELEASE_CHECKSUM, the website ZIP's SHA-256.
+RELEASE_TAG, RELEASE_CHECKSUM (the website ZIP's SHA-256) and
+RELEASE_REPOSITORY, the forge repository whose GitHub mirror holds the release.
 
 Credentials by command:
   manifest, validate: none.
