@@ -13,7 +13,6 @@ import {
     transferArguments,
     publishValidated,
     withSshIdentity,
-    runCdn,
     prepareLock,
     currentMain,
     isCommitAncestor,
@@ -292,70 +291,6 @@ test("receipt response rejects invalid context and accepts the completion schema
     );
 });
 
-test("manual CDN dry-run has no key requirement or write setup; public passes only R2 secrets", async () => {
-    const calls = [];
-    const run = async (...args) => calls.push(args);
-    const env = {
-        PATH: process.env.PATH,
-        SET: "extra.json",
-        SET_NAME: "Extra art",
-        DRY_RUN: "true",
-        PREVIEW_SSH_PRIVATE_KEY: "never-forward",
-        CDN_ACCESS_KEY_ID: "r2-id",
-    };
-    await runCdn({ env, run });
-    assert.deepEqual(calls[0][1], [
-        "cdn",
-        "publish",
-        "--dest",
-        "internal",
-        "--set",
-        "extra.json",
-        "--name",
-        "Extra art",
-        "--dry-run",
-    ]);
-    assert.equal(calls[0][2].env.PREVIEW_SSH_PRIVATE_KEY, undefined);
-    assert.equal(calls[0][2].env.CDN_ACCESS_KEY_ID, undefined);
-    await runCdn({
-        env: { ...env, CDN_DEST: "cloudflare", DRY_RUN: "false" },
-        run,
-    });
-    assert.equal(calls[1][2].env.CDN_ACCESS_KEY_ID, "r2-id");
-    assert.equal(calls[1][2].env.PREVIEW_SSH_PRIVATE_KEY, undefined);
-});
-
-test("internal CDN alias uses pinned identity and cleans private shim after failure", async () => {
-    let temp;
-    await assert.rejects(
-        runCdn({
-            env: {
-                PATH: process.env.PATH,
-                SET: "extra.json",
-                SET_NAME: "Extra",
-                DRY_RUN: "false",
-                PREVIEW_SSH_PRIVATE_KEY: "fixture-key",
-            },
-            run: async (command, args, options) => {
-                temp = options.env.PATH.split(path.delimiter)[0];
-                assert.equal(options.env.CDN_INTERNAL_DESTINATION, "heroiclands-internal:cdn");
-                assert.equal(options.env.PREVIEW_SSH_PRIVATE_KEY, undefined);
-                const config = await fs.readFile(path.join(temp, "ssh_config"), "utf8");
-                assert.match(config, /HostName 192\.168\.40\.15/);
-                assert.match(config, /StrictHostKeyChecking yes/);
-                assert.match(config, /GlobalKnownHostsFile \/dev\/null/);
-                assert.match(
-                    await fs.readFile(path.join(temp, "ssh"), "utf8"),
-                    /exec \/usr\/bin\/ssh -F/,
-                );
-                throw new Error("fixture transfer failed");
-            },
-        }),
-        /fixture transfer failed/,
-    );
-    await assert.rejects(fs.stat(temp), { code: "ENOENT" });
-});
-
 test("manual CDN workflow selects destinations without automatic triggers or required R2 secrets", async () => {
     const { parse } = await import("yaml");
     const workflow = parse(
@@ -614,7 +549,7 @@ test("CLI help describes commands without an artifact or credentials", () => {
     assert.match(result.stdout, /Artifact root defaults to publication/);
     assert.match(result.stdout, /Pages are not counted against any bound/);
     assert.match(result.stdout, /manifest, validate: none/);
-    for (const command of ["manifest", "validate", "publish", "locked", "cdn"])
+    for (const command of ["manifest", "validate", "publish", "locked", "cdn-fetch", "cdn"])
         assert.match(result.stdout, new RegExp(`\\b${command}\\b`));
 });
 
