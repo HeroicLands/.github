@@ -94,9 +94,9 @@ Node/image updates preserve the Atlas runner binary; a runner-binary update
 requires separate approval. Foundry's application container keeps its own
 runtime policy.
 
-Pause only the six Foundry release callers for the controlled drain:
-`Song-of-Heroic-Lands-FoundryVTT`, `thalorna`, `sohl-kethira-basic`,
-`harn-adventures`, `harn-ensemble` and `HarnMaster-3-FoundryVTT`. Record their
+Pause only the four Foundry release callers for the controlled drain:
+`Song-of-Heroic-Lands-FoundryVTT`, `thalorna`, `hl-harn` and
+`HarnMaster-3-FoundryVTT`. Record their
 gate values and let active releases finish. Other setup-node jobs select their
 runtime independently of the host.
 

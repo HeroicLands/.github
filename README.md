@@ -317,9 +317,7 @@ jobs:
 | `Song-of-Heroic-Lands-FoundryVTT` | `sohl-site` |
 | `sohl-thalorna` | `sohl-thalorna` |
 | `HarnMaster-3-FoundryVTT` | `hm3-site` |
-| `sohl-kethira-basic` | `sohl-kethira-basic` |
-| `harn-ensemble` | `harn-ensemble` |
-| `harn-adventures` | `harn-adventures` |
+| `hl-harn` | `hl-harn` |
 
 `sohl` is the one exception: its workflow is `deploy-sohl.yml` and it also runs
 on a new release, because half of what it publishes — the API documentation —
@@ -571,10 +569,8 @@ does *after* the release, not how it builds.
 
 | repository | `package-kind` | also passes |
 | --- | --- | --- |
-| `harn-adventures` | `module` | — |
-| `harn-ensemble` | `module` | — |
+| `hl-harn` | `module` | — |
 | `sohl-thalorna` | `module` | — |
-| `sohl-kethira-basic` | `module` | — |
 | `HarnMaster-3-FoundryVTT` | `system` | — |
 | `Song-of-Heroic-Lands-FoundryVTT` | `system` | `post-release-script: release:post` |
 
