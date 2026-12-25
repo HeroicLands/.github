@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Publish a GitHub snapshot
+description: >-
+  Push a snapshot commit to the repository of the same name on GitHub instead
+  of the forge's history. A snapshot commit has the tree of a release tag, or
+  of the forge's main in daily mode, the previous snapshot as its parent, the message
+  "Release v<version>" or "Snapshot <YYYY-MM-DD>", and HeroicLands
+  <noreply@heroiclands.org> as author and committer. GitHub's main and the tag
+  move to it in one atomic push. Each snapshot is recorded on the forge under
+  refs/snapshots/<tag> (refs/snapshots/main in daily mode), so a rerun pushes
+  nothing GitHub already has. Outside a forced backfill, a push that does not
+  descend from GitHub's main, or that moves an existing tag, is refused. Needs a
+  checkout with the whole history and every tag, made with a credential that can
+  push refs/snapshots/* to the forge.
+
+inputs:
+  token:
+    description: >-
+      The GitHub credential with contents read and write on the repository. It
+      reaches git through an askpass helper, never an argument or a URL.
+    required: true
+  mode:
+    description: >-
+      release snapshots one tag; daily snapshots the forge's main when its tree
+      changed; backfill rebuilds the chain over every release tag. HEAD is never
+      read.
+    required: false
+    default: release
+  tag:
+    description: The release tag in release mode. Empty means the ref that started the run.
+    required: false
+    default: ""
+  tag-pattern:
+    description: The git tag --list pattern of release tags.
+    required: false
+    default: "v*"
+  force:
+    description: >-
+      The literal true force-pushes the backfill's chain and re-points GitHub's
+      existing tags. Ignored in the other modes.
+    required: false
+    default: "false"
+  delete-other-refs:
+    description: >-
+      The literal true, together with force true, deletes every GitHub branch
+      other than main and every GitHub tag the backfill does not re-point,
+      after the chain is pushed. A backfill always lists those refs in the job
+      summary before it writes anything. Ignored in the other modes.
+    required: false
+    default: "false"
+
+outputs:
+  snapshot:
+    description: The snapshot commit GitHub's main or the tag now names.
+    value: ${{ steps.snapshot.outputs.snapshot }}
+  pushed:
+    description: The literal true when this run pushed to GitHub or deleted refs there, false when GitHub already held the snapshot.
+    value: ${{ steps.snapshot.outputs.pushed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Publish a GitHub snapshot
+      id: snapshot
+      shell: bash
+      env:
+        SNAPSHOT_TOKEN: ${{ inputs.token }}
+        SNAPSHOT_MODE: ${{ inputs.mode }}
+        SNAPSHOT_TAG: ${{ inputs.tag }}
+        SNAPSHOT_TAG_PATTERN: ${{ inputs.tag-pattern }}
+        SNAPSHOT_FORCE: ${{ inputs.force }}
+        SNAPSHOT_DELETE_OTHER_REFS: ${{ inputs.delete-other-refs }}
+      run: node "$GITHUB_ACTION_PATH/github-snapshot.mjs"

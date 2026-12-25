@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: GitHub snapshot
+
+# Publish the calling repository to its GitHub counterpart as snapshot commits,
+# one for each release, instead of the forge's history. Called as
+# `HeroicLands/.github/.gitea/workflows/github-snapshot.yml@main` from a
+# workflow that runs on a pushed release tag, on a schedule for a repository
+# without releases, or by hand for the one-time backfill;
+# `docs/github-snapshot.md` shows the callers.
+#
+# The GitHub repository has the caller's own full name. The job writes GitHub's
+# `main` and release tags, and the forge's `refs/snapshots/*`. Only a backfill
+# with `force` and `delete-other-refs` both true deletes other GitHub refs.
+
+on:
+    workflow_call:
+        inputs:
+            mode:
+                description: >-
+                    `release` snapshots the tag that started the run, `daily`
+                    snapshots `main` when its tree changed, and `backfill`
+                    rebuilds the chain over every release tag.
+                required: true
+                type: string
+            tag:
+                description: >-
+                    The release tag in `release` mode. Empty means the tag
+                    that started the run.
+                required: false
+                default: ""
+                type: string
+            tag-pattern:
+                description: The `git tag --list` pattern of release tags.
+                required: false
+                default: "v*"
+                type: string
+            force:
+                description: >-
+                    True force-pushes the backfill's chain to GitHub's `main`
+                    and re-points GitHub's existing tags. Ignored in the other
+                    modes.
+                required: false
+                default: false
+                type: boolean
+            delete-other-refs:
+                description: >-
+                    True, together with `force`, deletes every GitHub branch
+                    other than `main` and every GitHub tag the backfill does
+                    not re-point, after the chain is pushed. Setting it is the
+                    owner's approval of that deletion. A backfill always lists
+                    those refs in the job summary first. Ignored in the other
+                    modes.
+                required: false
+                default: false
+                type: boolean
+        secrets:
+            GH_PUSH_TOKEN:
+                description: >-
+                    A GitHub credential with contents read and write on the
+                    repository of the same name on GitHub. It is the only
+                    credential that writes there.
+                required: true
+            RELEASE_BOT_TOKEN:
+                description: >-
+                    The release bot's personal access token on the forge, with
+                    write access to the calling repository. The checkout uses
+                    it, and the job pushes the snapshot records with it.
+                required: true
+
+jobs:
+    snapshot:
+        # Runs on Gitea only.
+        if: ${{ github.server_url != 'https://github.com' }}
+        runs-on: ubuntu-latest
+
+        # Keyed by the calling repository, so two runs never race onto
+        # GitHub's main or the records.
+        concurrency:
+            group: github-snapshot-${{ github.repository }}
+            cancel-in-progress: false
+
+        steps:
+            # The whole history and every tag: a release's parent is the
+            # snapshot of the tag before it, and a backfill walks them all.
+            - name: Checkout the history
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  token: ${{ secrets.RELEASE_BOT_TOKEN }}
+                  fetch-depth: 0
+
+            - name: Setup Node
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version: ${{ vars.CI_NODE_VERSION || '24' }}
+
+            - name: Publish the snapshot
+              uses: HeroicLands/.github/actions/github-snapshot@main
+              with:
+                  token: ${{ secrets.GH_PUSH_TOKEN }}
+                  mode: ${{ inputs.mode }}
+                  tag: ${{ inputs.tag }}
+                  tag-pattern: ${{ inputs.tag-pattern }}
+                  force: ${{ inputs.force }}
+                  delete-other-refs: ${{ inputs.delete-other-refs }}

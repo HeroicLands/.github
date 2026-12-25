@@ -812,3 +812,16 @@ test("release: website images use only the read-only API token and are required 
     assert.match(release.get("The assets exist").run, /website_checksum/);
     assert.match(stepsByName(workflow, "decide").get("Decide whether to release").run, /\$website \+ "\.sha256"/);
 });
+
+test("github-snapshot: deleting other GitHub refs is off by default and reaches the action", () => {
+    const workflow = load(GITEA, "github-snapshot.yml");
+    const input = workflow.on.workflow_call.inputs["delete-other-refs"];
+    assert.equal(input.type, "boolean");
+    assert.equal(input.default, false);
+    const step = stepsByName(workflow, "snapshot").get("Publish the snapshot");
+    assert.equal(step.with["delete-other-refs"], "${{ inputs.delete-other-refs }}");
+    assert.equal(step.with.force, "${{ inputs.force }}");
+    const action = parse(readFileSync(new URL("actions/github-snapshot/action.yml", root), "utf8"));
+    assert.equal(action.inputs["delete-other-refs"].default, "false");
+    assert.equal(action.runs.steps[0].env.SNAPSHOT_DELETE_OTHER_REFS, "${{ inputs.delete-other-refs }}");
+});

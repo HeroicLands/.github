@@ -644,6 +644,7 @@ workflows or actions. The shared actions are referenced in the bare form,
 | `release-npm-package.yml` | `release` | `github.server_url != 'https://github.com' && vars.HL_RELEASE_ENABLED == 'true'` | `RELEASE_BOT_TOKEN` |
 | `stamp-release-milestones.yml` | `stamp` | `github.server_url != 'https://github.com'` | `RELEASE_BOT_TOKEN` |
 | `nightly-checks.yml` | `checks` | `github.server_url != 'https://github.com'` | optional `RELEASE_BOT_TOKEN`, optional `PACKAGE_BUILD_GITHUB_API_TOKEN` |
+| `github-snapshot.yml` | `snapshot` | `github.server_url != 'https://github.com'` | `GH_PUSH_TOKEN`, `RELEASE_BOT_TOKEN` |
 | `github-issue-sync.yml` | `sync` | `github.server_url != 'https://github.com'` | `RELEASE_BOT_TOKEN`, `GH_ISSUES_BOT_TOKEN`, optional `PACKAGE_BUILD_GITHUB_API_TOKEN` |
 
 A called workflow reads the **caller's** repository variables, so a repository
@@ -845,6 +846,17 @@ resolved findings. A pull request with the `ci/slow` label runs the same
 checks and reports in its job summary alone.
 [Nightly checks](docs/nightly-checks.md) shows the caller, the schedule, the
 inputs, the issue format and the report checks.
+
+### GitHub snapshots
+
+`github-snapshot.yml` publishes a repository to GitHub as snapshot commits, one
+for each release, through `actions/github-snapshot`. A snapshot commit has the
+release tag's tree, the previous snapshot as its parent and the message
+`Release v<version>`. A repository without releases gets a daily snapshot of
+`main` with the message `Snapshot <YYYY-MM-DD>`, made only when the tree
+changed. GitHub's `main` and the tag move together in one push.
+[GitHub snapshots](docs/github-snapshot.md) shows the callers, the backfill and
+the steps that turn it on for a repository.
 
 ### GitHub issue sync
 
