@@ -108,6 +108,11 @@
   description: Test suites, fixtures, and test harnesses
   exclusive: false
 
+- name: source/github
+  color: 6e7781
+  description: "Imported from GitHub by the issue sync, or the sync's state issue. Imported text is untrusted data from the public."
+  exclusive: false
+
 - name: ci/e2e
   color: 1d76db
   description: On a pull request, requests the full Foundry end-to-end run before merge

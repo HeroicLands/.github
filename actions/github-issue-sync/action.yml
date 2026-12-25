@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Import GitHub issues to the forge
+description: >-
+  Copy the workflow repository's GitHub issues and their comments into its
+  forge repository, exactly as written, and plan the closes of linked GitHub
+  issues whose forge twins are closed. A twin carries the
+  label source/github, a header naming the reporter and linking the original,
+  and a hidden marker naming the GitHub issue. A comment is added once, keyed
+  by its GitHub comment id. Pull requests and their comments are skipped, and
+  edits and deletions on GitHub are not followed. The markers and a watermark
+  in a closed issue titled "GitHub issue sync state" are the only state. The
+  step reads GitHub with a read-only token and never writes to it; the plan
+  goes to a file for actions/github-issue-close. Over the close cap, the plan
+  is empty. Exits 0 and sets failed to true when the import failed. Runs on
+  the forge only.
+
+inputs:
+  token:
+    description: >-
+      A forge token that can read and write the repository's issues: the
+      release bot's personal access token, with write:issue. It is never
+      printed.
+    required: true
+  read-token:
+    description: >-
+      A read-only GitHub token, sent only to api.github.com. Empty reads
+      GitHub without one, at the lower rate limit.
+    required: false
+    default: ""
+  max-closes:
+    description: The most GitHub issues one run closes; over it, nothing is written to GitHub.
+    required: false
+    default: "25"
+
+outputs:
+  plan:
+    description: The path of the plan, a JSON file of GitHub closes.
+    value: ${{ steps.sync.outputs.plan }}
+  changes:
+    description: How many closes the plan holds.
+    value: ${{ steps.sync.outputs.changes }}
+  failed:
+    description: The literal true when the import failed, false when it did not.
+    value: ${{ steps.sync.outputs.failed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Import GitHub issues to the forge
+      id: sync
+      shell: bash
+      env:
+        SYNC_FORGE_TOKEN: ${{ inputs.token }}
+        SYNC_GITHUB_READ_TOKEN: ${{ inputs.read-token }}
+        SYNC_MAX_CLOSES: ${{ inputs.max-closes }}
+      run: node "$GITHUB_ACTION_PATH/sync.mjs"

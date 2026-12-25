@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: GitHub issue sync
+
+# Import the caller's GitHub issues and comments into its forge repository,
+# and close each linked GitHub issue whose forge twin is closed.
+#
+# Called as `HeroicLands/.github/.gitea/workflows/github-issue-sync.yml@<ref>`
+# from a workflow in the content repository that names the schedule;
+# `docs/github-issue-sync.md` shows the caller. The GitHub mirror has the
+# caller's own full name, so the workflow takes no repository. The import step
+# reads GitHub with the read-only token and writes the forge; only the close
+# step holds the GitHub write token, and it only closes issues. The job fails
+# when the import or a close failed, after both have run.
+
+on:
+    workflow_call:
+        inputs:
+            max-closes:
+                description: >-
+                    The most GitHub issues one run closes. Over it, the run
+                    writes nothing to GitHub and says so in the summary.
+                required: false
+                default: 25
+                type: number
+        secrets:
+            RELEASE_BOT_TOKEN:
+                description: >-
+                    The release bot's personal access token on the forge, with
+                    `write:issue`. Only the import step receives it.
+                required: true
+            PACKAGE_BUILD_GITHUB_API_TOKEN:
+                description: >-
+                    Optional: a read-only GitHub token. Only the import step
+                    receives it, and sends it only to api.github.com.
+                required: false
+            GH_ISSUES_BOT_TOKEN:
+                description: >-
+                    A GitHub fine-grained token with Issues read and write on
+                    the content repositories and nothing else. Only the close
+                    step receives it, and sends it only to api.github.com.
+                required: true
+
+jobs:
+    sync:
+        name: GitHub issue sync
+        # Runs on Gitea only.
+        if: ${{ github.server_url != 'https://github.com' }}
+        runs-on: light
+        timeout-minutes: 20
+
+        permissions:
+            contents: read
+
+        # Job-level, because workflow-level `concurrency` in a called workflow
+        # is evaluated in the caller's context. Two runs of one repository
+        # never overlap.
+        concurrency:
+            group: github-issue-sync-${{ github.repository }}
+            cancel-in-progress: false
+
+        steps:
+            - name: Setup Node
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version: ${{ vars.CI_NODE_VERSION || '24' }}
+
+            # Exits 0 when the import failed, so the verdict step reports it.
+            - name: Import GitHub issues to the forge
+              id: sync
+              uses: HeroicLands/.github/actions/github-issue-sync@main
+              with:
+                  token: ${{ secrets.RELEASE_BOT_TOKEN }}
+                  read-token: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
+                  max-closes: ${{ inputs.max-closes }}
+
+            - name: Close GitHub issues
+              if: ${{ !cancelled() && steps.sync.outputs.changes != '' && steps.sync.outputs.changes != '0' }}
+              uses: HeroicLands/.github/actions/github-issue-close@main
+              with:
+                  token: ${{ secrets.GH_ISSUES_BOT_TOKEN }}
+                  plan: ${{ steps.sync.outputs.plan }}
+                  max-closes: ${{ inputs.max-closes }}
+
+            # A missing output counts as a failure: the import step ended early.
+            - name: Fail when the import failed
+              if: ${{ !cancelled() }}
+              env:
+                  FAILED: ${{ steps.sync.outputs.failed }}
+              run: |
+                  if [ "$FAILED" != false ]; then
+                      echo "::error title=github issue sync::The import failed; the summary above names the repository and the error."
+                      exit 1
+                  fi

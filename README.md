@@ -644,6 +644,7 @@ workflows or actions. The shared actions are referenced in the bare form,
 | `release-npm-package.yml` | `release` | `github.server_url != 'https://github.com' && vars.HL_RELEASE_ENABLED == 'true'` | `RELEASE_BOT_TOKEN` |
 | `stamp-release-milestones.yml` | `stamp` | `github.server_url != 'https://github.com'` | `RELEASE_BOT_TOKEN` |
 | `nightly-checks.yml` | `checks` | `github.server_url != 'https://github.com'` | optional `RELEASE_BOT_TOKEN`, optional `PACKAGE_BUILD_GITHUB_API_TOKEN` |
+| `github-issue-sync.yml` | `sync` | `github.server_url != 'https://github.com'` | `RELEASE_BOT_TOKEN`, `GH_ISSUES_BOT_TOKEN`, optional `PACKAGE_BUILD_GITHUB_API_TOKEN` |
 
 A called workflow reads the **caller's** repository variables, so a repository
 turns releasing on by setting its own `HL_RELEASE_ENABLED` to `true` and
@@ -653,7 +654,8 @@ passed by name; `secrets: inherit` is never used.
 
 Every job runs on `ubuntu-latest`, a host-mode runner that already carries Node,
 `yq`, `jq` and `curl`, apart from the Foundry release's `book` job and the
-nightly `checks` job, which run on the runner their caller names. Nothing is installed into a system path.
+nightly `checks` job, which run on the runner their caller names, and the
+GitHub issue sync's `sync` job, which runs on `light`. Nothing is installed into a system path.
 The Foundry release's gate sits on its `decide` job; `book` and `release`
 depend on it. The job token never starts other workflows, so every push and
 pull request that has to
@@ -844,6 +846,16 @@ checks and reports in its job summary alone.
 [Nightly checks](docs/nightly-checks.md) shows the caller, the schedule, the
 inputs, the issue format and the report checks.
 
+### GitHub issue sync
+
+`github-issue-sync.yml` runs hourly in each content repository. Through
+`actions/github-issue-sync` it copies the repository's GitHub issues and their
+comments into its forge repository, exactly as written. Through
+`actions/github-issue-close` it closes a GitHub issue when its forge twin
+closes, with a reason and no comment. The second action is the only code that
+writes to GitHub, and it only closes issues. [GitHub issue sync](docs/github-issue-sync.md) shows the caller,
+the secrets, and what the job does and never does.
+
 ### Pull-request checks
 
 `changesets.yml` and `no-attribution.yml` run the local action against the pull
@@ -885,6 +897,12 @@ actions pinned by SHA, to the runner label its caller chooses, to read-only
 permissions, and to a report that runs whatever the checks did. It also holds
 the documented caller to its three triggers and the `ci/slow` label, and the
 documented report-check caller to a report check and an assignee.
+
+`ci/github-issue-sync.test.mjs` holds `github-issue-sync.yml` to taking no
+repository input, to its three secrets passed by name and each handed to one
+step, to the GitHub write token on the close step alone, to pinned actions, to
+read-only permissions and to one run at a time per repository. It also holds
+the documented caller to its hourly schedule and its secrets.
 
 ```bash
 npm ci --prefix ci
@@ -1043,8 +1061,8 @@ only; the action refuses to run on GitHub.
 
 Every repository uses the same organisation labels and declares none of its own.
 `labels.yml` is the one registry: the name, colour, description and exclusivity
-of each label, in the groups `type/`, `resolution/`, `status/`, `flag/`, `area/`
-and `ci/`. A pull request that changes it runs `check`; `main` runs `sync`.
+of each label, in the groups `type/`, `resolution/`, `status/`, `flag/`, `area/`,
+`source/` and `ci/`. A pull request that changes it runs `check`; `main` runs `sync`.
 
 ```yaml
 # .gitea/workflows/labels.yml
