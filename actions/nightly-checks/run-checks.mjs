@@ -14,6 +14,14 @@
  * more times. A check that fails and then passes is flaky; it does not fail
  * the job.
  *
+ * A check whose entry has `"kind": "report"` is informational. It runs once,
+ * never fails the job, and its findings are the lines of its output that start
+ * with `warning:`. A report check that cannot run, times out, or exits non-zero
+ * without printing a finding gets one finding that starts with
+ * `report check could not run:`, and its entry is marked `interrupted`, so
+ * the reporter treats its list as partial. The reporter keeps the findings in
+ * one standing issue.
+ *
  * Every command runs under `bash --noprofile --norc -eo pipefail -c`, the
  * shell a workflow `run:` step uses, in its own process group, so a timeout
  * stops the whole tree it started. Its output goes to the job log, inside a
@@ -24,7 +32,7 @@
  *
  * It writes `results.json` to `NIGHTLY_OUT`, a summary table to the job
  * summary, and the step outputs `results` (the file's path) and `failed`
- * (true when the setup or any check failed). It exits 0 after running the
+ * (true when the setup or any gate check failed). It exits 0 after running the
  * checks, whatever they did, so the reporter always runs; it exits 1 only when
  * the configuration is invalid.
  * @module
@@ -63,7 +71,22 @@ const MAX_TAIL_LINE = 500;
 const KILL_GRACE_MS = 30_000;
 
 /** The fields a check entry may carry. */
-const FIELDS = new Set(["name", "command", "timeout-minutes", "working-directory"]);
+const FIELDS = new Set(["name", "command", "timeout-minutes", "working-directory", "kind"]);
+
+/** The kinds of check: a gate fails the job, a report lists findings and never does. */
+export const KINDS = ["gate", "report"];
+
+/** The prefix that marks a finding in a report check's output. */
+export const FINDING_PREFIX = "warning:";
+
+/** The start of the finding that stands in for a report check that did not run to the end. */
+export const NOT_RUN_PREFIX = "report check could not run:";
+
+/** The most findings one report check keeps; its total still counts the rest. */
+export const MAX_FINDINGS = 5000;
+
+/** The longest finding kept; a longer one is cut and marked. */
+export const MAX_FINDING = 300;
 
 /** A configuration that cannot be run. */
 export class ConfigError extends Error {}
@@ -71,8 +94,8 @@ export class ConfigError extends Error {}
 /**
  * The checks of a `checks` input, validated.
  *
- * @param {string} text a JSON array of `{name, command, timeout-minutes?, working-directory?}`
- * @returns {{name: string, command: string, timeoutMinutes: number, workingDirectory: string}[]}
+ * @param {string} text a JSON array of `{name, command, timeout-minutes?, working-directory?, kind?}`
+ * @returns {{name: string, command: string, timeoutMinutes: number, workingDirectory: string, kind: string}[]}
  * @throws {ConfigError} naming the first entry that is not valid
  */
 export function parseChecks(text) {
@@ -125,7 +148,17 @@ export function parseChecks(text) {
                 `${where} (${name}): working-directory must be a path inside the checkout`,
             );
         }
-        return { name, command: entry.command, timeoutMinutes: minutes, workingDirectory: dir };
+        const kind = entry.kind ?? "gate";
+        if (!KINDS.includes(kind)) {
+            throw new ConfigError(`${where} (${name}): kind must be "gate" or "report"`);
+        }
+        return {
+            name,
+            command: entry.command,
+            timeoutMinutes: minutes,
+            workingDirectory: dir,
+            kind,
+        };
     });
 }
 
@@ -161,8 +194,59 @@ export function formatDuration(seconds) {
 }
 
 /**
+ * The lines of a log, without terminal colour codes or carriage-return
+ * overwrites.
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+function cleanLines(text) {
+    return String(text)
+        .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+        .split("\n")
+        .map((line) => line.replace(/\r$/, "").split("\r").pop());
+}
+
+/**
+ * The lines of a log, cleaned as `cleanLines` does and then redacted as one
+ * text, so a credential is replaced whole before any line is cut.
+ *
+ * @param {string} text
+ * @param {readonly string[]} secrets exact values to redact
+ * @returns {string[]}
+ */
+function safeLines(text, secrets) {
+    return redact(cleanLines(text).join("\n"), secrets).split("\n");
+}
+
+/**
+ * The findings in a report check's output: each line that starts with
+ * `warning:`, after any indentation, without the prefix. The whole output is
+ * redacted first; then each finding is cut to a readable length, and a
+ * repeated finding is kept once.
+ *
+ * @param {string} text
+ * @param {readonly string[]} secrets exact values to redact
+ * @returns {{findings: string[], total: number}} the first findings kept, and how many there are
+ */
+export function findingsOf(text, secrets) {
+    const seen = new Set();
+    for (const line of safeLines(text, secrets)) {
+        const trimmed = line.trimStart();
+        if (!trimmed.startsWith(FINDING_PREFIX)) continue;
+        let finding = trimmed.slice(FINDING_PREFIX.length).trim();
+        if (!finding) continue;
+        if (finding.length > MAX_FINDING) finding = `${finding.slice(0, MAX_FINDING)} [cut]`;
+        seen.add(finding);
+    }
+    const all = [...seen];
+    return { findings: all.slice(0, MAX_FINDINGS), total: all.length };
+}
+
+/**
  * The last lines of a log, without terminal colour codes or carriage-return
- * overwrites, each cut to a readable length and redacted.
+ * overwrites. The whole log is redacted first; then each line is cut to a
+ * readable length.
  *
  * @param {string} text
  * @param {readonly string[]} secrets exact values to redact
@@ -170,17 +254,14 @@ export function formatDuration(seconds) {
  * @returns {string}
  */
 export function tailOf(text, secrets, count = TAIL_LINES) {
-    const clean = text
-        .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
-        .split("\n")
-        .map((line) => line.replace(/\r$/, "").split("\r").pop());
+    const clean = safeLines(text, secrets);
     while (clean.length && clean[clean.length - 1] === "") clean.pop();
-    const kept = clean
+    return clean
         .slice(-count)
         .map((line) =>
             line.length > MAX_TAIL_LINE ? `${line.slice(0, MAX_TAIL_LINE)} [cut]` : line,
-        );
-    return redact(kept.join("\n"), secrets);
+        )
+        .join("\n");
 }
 
 /**
@@ -313,6 +394,7 @@ export function outcomeOf(attempt) {
  * @returns {Promise<object>} the check's entry in `results.json`
  */
 export async function runCheck(check, options) {
+    if (check.kind === "report") return runReportCheck(check, options);
     const print = options.print ?? ((line) => console.log(line));
     const cwd = resolve(options.workspace, check.workingDirectory);
     const base = {
@@ -320,6 +402,7 @@ export async function runCheck(check, options) {
         command: check.command,
         workingDirectory: check.workingDirectory,
         timeoutMinutes: check.timeoutMinutes,
+        kind: "gate",
     };
     if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
         const message = `The working directory ${check.workingDirectory} does not exist in the checkout.`;
@@ -387,6 +470,99 @@ export async function runCheck(check, options) {
 }
 
 /**
+ * Why a report check's command did not run to the end, or `null` when it did.
+ * A non-zero exit counts when it is 126 or 127, the shell's codes for a
+ * command it cannot run, or when the command printed no finding.
+ *
+ * @param {Attempt} attempt
+ * @param {number} total the findings the command printed
+ * @param {string} text the command's output
+ * @param {readonly string[]} secrets
+ * @returns {string | null}
+ */
+export function notRunReason(attempt, total, text, secrets) {
+    if (attempt.timedOut) return `timed out after ${formatDuration(attempt.seconds)}`;
+    if (attempt.signal) return `stopped by signal ${attempt.signal}`;
+    const code = attempt.exitCode;
+    if (code === 0 || (code !== 126 && code !== 127 && total > 0)) return null;
+    const last = tailOf(text, secrets, 1).trim();
+    const words = total ? `exit ${code}` : `exit ${code} without a finding`;
+    return last ? `${words}; the last line was: ${last}` : words;
+}
+
+/**
+ * Run one report check once and collect its findings. It never fails. When the
+ * command does not run to the end, the entry carries `interrupted: true`, so
+ * the reporter keeps the last whole list of the check and resolves nothing.
+ *
+ * @param {{name: string, command: string, timeoutMinutes: number, workingDirectory: string}} check
+ * @param {Parameters<typeof runCheck>[1]} options
+ * @returns {Promise<object>} the check's entry in `results.json`
+ */
+export async function runReportCheck(check, options) {
+    const print = options.print ?? ((line) => console.log(line));
+    const cwd = resolve(options.workspace, check.workingDirectory);
+    const base = {
+        name: check.name,
+        command: check.command,
+        workingDirectory: check.workingDirectory,
+        timeoutMinutes: check.timeoutMinutes,
+        kind: "report",
+        result: "report",
+        attempts: 1,
+        tail: "",
+    };
+    const finish = (entry) => {
+        print(resultLine(entry));
+        return entry;
+    };
+    if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
+        const finding = `${NOT_RUN_PREFIX} the working directory ${check.workingDirectory} does not exist in the checkout`;
+        print(`::warning title=${check.name}::${finding}`);
+        return finish({
+            ...base,
+            attempts: 0,
+            seconds: 0,
+            outcome: "1 finding",
+            findings: [finding],
+            findingsTotal: 1,
+            interrupted: true,
+        });
+    }
+    const log = join(options.out, `${slugOf(check.name)}.report.log`);
+    print(`::group::${check.name} (report)`);
+    print(`Started ${check.name} at ${new Date().toISOString()}: ${check.command}`);
+    const attempt = await runCommand({
+        command: check.command,
+        cwd,
+        timeoutMinutes: check.timeoutMinutes,
+        log,
+        env: options.env,
+        echo: options.echo,
+        track: options.track,
+    });
+    print("::endgroup::");
+    const text = readFileSync(log, "utf8");
+    const { findings, total } = findingsOf(text, options.secrets);
+    const reason = notRunReason(attempt, total, text, options.secrets);
+    const all = reason ? [`${NOT_RUN_PREFIX} ${reason}`, ...findings] : findings;
+    const count = total + (reason ? 1 : 0);
+    const outcome = `${count} ${count === 1 ? "finding" : "findings"}`;
+    print(
+        `Finished ${check.name} at ${new Date().toISOString()}: ${outcome} in ${formatDuration(attempt.seconds)}`,
+    );
+    if (reason) print(`::warning title=${check.name}::${NOT_RUN_PREFIX} ${reason}`);
+    return finish({
+        ...base,
+        seconds: Math.round(attempt.seconds),
+        outcome,
+        findings: all.slice(0, MAX_FINDINGS),
+        findingsTotal: count,
+        interrupted: Boolean(reason),
+    });
+}
+
+/**
  * The job-log line that records a check's result for later nights.
  *
  * @param {{name: string, result: string, seconds: number, attempts: number}} entry
@@ -402,7 +578,13 @@ export function resultLine(entry) {
 }
 
 /** The words for each result in the summary table. */
-const RESULT_WORDS = { pass: "passed", fail: "failed", flaky: "flaky", skipped: "skipped" };
+const RESULT_WORDS = {
+    pass: "passed",
+    fail: "failed",
+    flaky: "flaky",
+    skipped: "skipped",
+    report: "reported",
+};
 
 /**
  * The job summary table: check, result, duration and attempts.
@@ -414,7 +596,11 @@ export function summaryTable(results) {
     const escape = (text) => String(text).replace(/\|/g, "\\|");
     const rows = [results.setup, ...results.checks].filter(Boolean).map((entry) => {
         const duration = entry.result === "skipped" ? "" : formatDuration(entry.seconds);
-        return `| ${escape(entry.name)} | ${RESULT_WORDS[entry.result]} | ${duration} | ${entry.attempts} |`;
+        const result =
+            entry.result === "report"
+                ? `${RESULT_WORDS.report} ${entry.outcome}`
+                : RESULT_WORDS[entry.result];
+        return `| ${escape(entry.name)} | ${result} | ${duration} | ${entry.attempts} |`;
     });
     return [
         "## Nightly checks",
@@ -478,6 +664,7 @@ export async function runAll(env, io = {}) {
                 command: setupCommand,
                 timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
                 workingDirectory: ".",
+                kind: "gate",
             },
             shared,
         );
@@ -490,6 +677,7 @@ export async function runAll(env, io = {}) {
                 command: check.command,
                 workingDirectory: check.workingDirectory,
                 timeoutMinutes: check.timeoutMinutes,
+                kind: check.kind,
                 result: "skipped",
                 attempts: 0,
                 seconds: 0,

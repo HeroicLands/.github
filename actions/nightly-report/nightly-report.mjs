@@ -26,6 +26,18 @@
  * lines in their job logs; with fewer than three nights on record, no trend is
  * given.
  *
+ * A report check, one with `"kind": "report"`, files no issue of its own. Its
+ * findings go into one standing issue, titled `Nightly reference report`,
+ * whose body the reporter replaces each night; `standing-report.mjs` builds
+ * that body. The reporter never closes the report issue, and a failure to
+ * write it is a warning, so the findings never fail the job. When
+ * `NIGHTLY_REPORT_ASSIGNEE` names a login, the report issue is assigned to it.
+ *
+ * A missing token, or a forge that cannot be read, is a warning when no gate
+ * check failed, so a night of report checks or passing gates never fails for
+ * want of forge access. On a night when the setup or a gate check failed, it
+ * is an error, because that night's failure issue cannot be filed.
+ *
  * Only a scheduled or manual run on the default branch writes to the forge. A
  * pull-request run, a run on another branch or a run with `NIGHTLY_REPORT` set
  * to `false` writes the job summary alone. All requests go to the forge API at
@@ -39,6 +51,15 @@ import { ApiError, forgeOf, readAll, readOne, send } from "../lib/forge.mjs";
 import { isEntryPoint } from "../lib/entry.mjs";
 import { redact, secretValues } from "../lib/redact.mjs";
 import { formatDuration, RESULT_MARKER } from "../nightly-checks/run-checks.mjs";
+import {
+    compareCheck,
+    nightOf,
+    parseState,
+    REPORT_HISTORY,
+    REPORT_LABELS,
+    REPORT_TITLE,
+    reportBody,
+} from "./standing-report.mjs";
 
 /** The labels every new issue carries. */
 export const LABELS = ["type/bug", "area/tests", "flag/regression"];
@@ -440,10 +461,11 @@ async function historyOf(forge, repository, green, token, options, warn) {
 /**
  * The label ids a new issue carries on Gitea, or the names on GitHub.
  *
+ * @param {readonly string[]} [names] the labels wanted
  * @returns {Promise<{labels: (number | string)[], missing: string[]}>}
  */
-async function labelsFor(forge, repository, token, options) {
-    if (forge.github) return { labels: [...LABELS], missing: [] };
+async function labelsFor(forge, repository, token, options, names = LABELS) {
+    if (forge.github) return { labels: [...names], missing: [] };
     const owner = repository.split("/")[0];
     const known = new Map();
     try {
@@ -455,9 +477,115 @@ async function labelsFor(forge, repository, token, options) {
     for (const label of await readAll(forge, `/repos/${repository}/labels`, token, options))
         known.set(label.name, label.id);
     return {
-        labels: LABELS.filter((name) => known.has(name)).map((name) => known.get(name)),
-        missing: LABELS.filter((name) => !known.has(name)),
+        labels: names.filter((name) => known.has(name)).map((name) => known.get(name)),
+        missing: names.filter((name) => !known.has(name)),
     };
+}
+
+/**
+ * Write tonight's findings into the standing report issue: replace the body of
+ * the open one, or file it. Assign it when an assignee is named and it has
+ * none by that login.
+ *
+ * @param {object} forge
+ * @param {string} repository
+ * @param {string} token
+ * @param {object} options
+ * @param {object} context the run's links and date, and the open report issue
+ * @param {object[]} entries the report checks' entries in `results.json`
+ * @param {(message: string) => void} warn
+ * @returns {Promise<{action: string, number: number}>}
+ */
+async function writeReport(forge, repository, token, options, context, entries, warn) {
+    const { issue } = context;
+    const previous = issue ? parseState(issue.body) : null;
+    const compared = entries.map((entry) => compareCheck(entry, previous?.checks[entry.name]));
+    const history = [
+        nightOf(compared, context.date, context.runUrl),
+        ...(previous?.history ?? []),
+    ].slice(0, REPORT_HISTORY);
+    const body = redact(reportBody(context, compared, history), context.secrets);
+    let number;
+    let action;
+    if (issue) {
+        await send(
+            forge,
+            "PATCH",
+            `/repos/${repository}/issues/${issue.number}`,
+            token,
+            { body },
+            options,
+        );
+        number = issue.number;
+        action = "updated";
+    } else {
+        let labels;
+        try {
+            labels = await labelsFor(forge, repository, token, options, REPORT_LABELS);
+        } catch (err) {
+            warn(
+                `The labels could not be read, so the report issue is filed without them: ${err.message}`,
+            );
+            labels = { labels: [], missing: [...REPORT_LABELS] };
+        }
+        if (labels.missing.length)
+            warn(`These labels do not exist on the forge: ${labels.missing.join(", ")}`);
+        const created = await send(
+            forge,
+            "POST",
+            `/repos/${repository}/issues`,
+            token,
+            { title: REPORT_TITLE, body, labels: labels.labels },
+            options,
+        );
+        number = created?.number;
+        action = "filed";
+    }
+    const assignee = context.assignee;
+    const assigned = (issue?.assignees ?? []).some((a) => a?.login === assignee);
+    if (assignee && !assigned && number) {
+        try {
+            await send(
+                forge,
+                "PATCH",
+                `/repos/${repository}/issues/${number}`,
+                token,
+                { assignees: [assignee] },
+                options,
+            );
+        } catch (err) {
+            warn(
+                `The report issue could not be assigned to ${assignee}: ${redact(err.message, context.secrets)}`,
+            );
+        }
+    }
+    return { action, number };
+}
+
+/**
+ * Whether the setup or a gate check failed in the results.
+ *
+ * @param {object[]} entries the setup and check entries of `results.json`
+ * @returns {boolean}
+ */
+export function gateFailed(entries) {
+    return entries.some((entry) => entry.kind !== "report" && entry.result === "fail");
+}
+
+/**
+ * Whether the results at `NIGHTLY_RESULTS` hold a failed setup or gate check.
+ * Results that cannot be read count as a failure.
+ *
+ * @param {Record<string, string | undefined>} env
+ * @returns {boolean}
+ */
+export function gateFailedIn(env) {
+    try {
+        const results = JSON.parse(readFileSync(env.NIGHTLY_RESULTS ?? "", "utf8"));
+        return gateFailed([results.setup, ...(results.checks ?? [])].filter(Boolean));
+    } catch {
+        return true;
+    }
 }
 
 /**
@@ -486,6 +614,15 @@ export async function report(env, options = {}) {
     const results = JSON.parse(readFileSync(path, "utf8"));
     const entries = [results.setup, ...(results.checks ?? [])].filter(Boolean);
 
+    // Without forge access, the night fails only when a failure issue was due.
+    const accessProblem = gateFailed(entries) ? (m) => errors.push(m) : warn;
+
+    const reports = entries.filter((e) => e.kind === "report");
+    const reported = reports.filter((e) => e.result === "report");
+    for (const entry of reported) {
+        summary.push(`- **${entry.name}** reported ${entry.outcome}.`);
+    }
+
     for (const entry of entries.filter((e) => e.result === "flaky")) {
         summary.push(
             `- **${entry.name}** was flaky: it ${entry.outcome} and then passed on attempt ${entry.attempts}.`,
@@ -499,14 +636,23 @@ export async function report(env, options = {}) {
     }
     const token = env.NIGHTLY_TOKEN ?? "";
     if (!token) {
-        errors.push(
+        accessProblem(
             "No issue token was passed: the caller hands RELEASE_BOT_TOKEN to the workflow by name.",
         );
+        summary.push("No issues were written: no issue token was passed.");
         return done();
     }
     const repository = env.NIGHTLY_REPOSITORY || env.GITHUB_REPOSITORY || "";
     const forge = forgeOf(env);
-    const repo = await readOne(forge, `/repos/${repository}`, token, options);
+    const secrets = secretValues(env);
+    let repo;
+    try {
+        repo = await readOne(forge, `/repos/${repository}`, token, options);
+    } catch (err) {
+        accessProblem(`The repository could not be read: ${redact(err.message, secrets)}`);
+        summary.push("No issues were written: the repository could not be read.");
+        return done();
+    }
     const defaultBranch = repo.default_branch;
     if (env.GITHUB_REF !== `refs/heads/${defaultBranch}`) {
         summary.push(`No issues were written: only a run on ${defaultBranch} files them.`);
@@ -543,12 +689,12 @@ export async function report(env, options = {}) {
         runUrl,
         commitUrl: head ? `[${head.slice(0, 10)}](${repoUrl}/commit/${head})` : "unknown",
         range,
-        secrets: secretValues(env),
+        secrets,
         trend: (entry) => trendOf(entry.seconds, history.get(entry.name) ?? []),
     };
 
     for (const entry of entries) {
-        if (entry.result === "skipped") continue;
+        if (entry.result === "skipped" || entry.kind === "report") continue;
         const trend = context.trend(entry);
         if (trend.slow) {
             const line = `${entry.name} took ${formatDuration(entry.seconds)}, more than ${SLOW_FACTOR} times the median of the last ${trend.samples} green nights (${formatDuration(trend.median)}).`;
@@ -558,12 +704,19 @@ export async function report(env, options = {}) {
     }
 
     const open = new Map();
-    const issues = await readAll(
-        forge,
-        `/repos/${repository}/issues?state=open&type=issues`,
-        token,
-        options,
-    );
+    let issues;
+    try {
+        issues = await readAll(
+            forge,
+            `/repos/${repository}/issues?state=open&type=issues`,
+            token,
+            options,
+        );
+    } catch (err) {
+        accessProblem(`The open issues could not be read: ${redact(err.message, secrets)}`);
+        summary.push("No issues were written: the open issues could not be read.");
+        return done();
+    }
     for (const issue of issues.filter((i) => !i.pull_request).sort((a, b) => a.number - b.number)) {
         if (!open.has(issue.title)) open.set(issue.title, issue);
     }
@@ -647,11 +800,42 @@ export async function report(env, options = {}) {
             errors.push(`${entry.name}: ${redact(err.message, context.secrets)}`);
         }
     }
+    if (reported.length) {
+        try {
+            const written = await writeReport(
+                forge,
+                repository,
+                token,
+                options,
+                {
+                    ...context,
+                    issue: open.get(REPORT_TITLE),
+                    assignee: (env.NIGHTLY_REPORT_ASSIGNEE ?? "").trim(),
+                    date: String(results.startedAt || new Date().toISOString()).slice(0, 10),
+                },
+                reported,
+                warn,
+            );
+            actions.push({ check: REPORT_TITLE, ...written });
+            summary.push(
+                `- The findings are in the report issue: ${written.action} #${written.number}.`,
+            );
+        } catch (err) {
+            const line = `The report issue could not be written: ${redact(err.message, context.secrets)}`;
+            warn(line);
+            summary.push(`- ${line}`);
+        }
+    } else if (reports.length) {
+        summary.push("- No report check ran, so the report issue is left as it was.");
+    }
     if (!actions.length) summary.push("No issue needed a change.");
     return done();
 }
 
-/** Run as the action's step: annotate, write the summary, and fail on a write error. */
+/**
+ * Run as the action's step: annotate, write the summary, and fail on a write
+ * error. An unexpected error fails the step only when a gate check failed.
+ */
 async function main() {
     const env = process.env;
     const secrets = secretValues(env);
@@ -659,8 +843,9 @@ async function main() {
     try {
         outcome = await report(env);
     } catch (err) {
-        console.log(`::error title=nightly report::${redact(err.message, secrets)}`);
-        process.exitCode = 1;
+        const level = gateFailedIn(env) ? "error" : "warning";
+        console.log(`::${level} title=nightly report::${redact(err.message, secrets)}`);
+        if (level === "error") process.exitCode = 1;
         return;
     }
     for (const line of outcome.warnings)

@@ -9,14 +9,17 @@ description: >-
   its start, end and duration. The step writes results.json, adds a table of
   check, result, duration and attempts to the job summary, and exits 0 whatever
   the checks did, so a reporter step can run after it. It fails only on an
-  invalid configuration. Needs a checkout and Node.
+  invalid configuration. A report check runs once and never fails: its
+  findings are the output lines that start with "warning:". Needs a checkout
+  and Node.
 
 inputs:
   checks:
     description: >-
       A JSON array of checks, each {"name", "command"} with an optional
-      "timeout-minutes" (120 by default) and "working-directory" (a path inside
-      the checkout). Names are unique, and "Setup" is the setup command's.
+      "timeout-minutes" (120 by default), "working-directory" (a path inside
+      the checkout) and "kind" ("gate" by default, or "report"). Names are
+      unique, and "Setup" is the setup command's.
     required: true
   setup:
     description: >-
@@ -41,7 +44,7 @@ outputs:
     value: ${{ steps.run.outputs.results }}
   failed:
     description: >-
-      The literal true when the setup or any check failed, false when none did.
+      The literal true when the setup or any gate check failed, false when none did.
       Empty when the step ended before running the checks.
     value: ${{ steps.run.outputs.failed }}
 

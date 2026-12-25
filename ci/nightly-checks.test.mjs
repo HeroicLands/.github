@@ -6,7 +6,7 @@
  * actions pinned by SHA, a runner label the caller chooses, read-only
  * permissions, and a report that runs whatever the checks did. It also holds
  * the caller in `docs/nightly-checks.md` to the three triggers and the
- * `ci/slow` label.
+ * `ci/slow` label, and the report-check caller to its kind and assignee.
  *
  * Needs `yaml`: `npm ci --prefix ci`.
  */
@@ -39,6 +39,7 @@ test("the workflow is only called, and takes the inputs a caller writes", () => 
         "fetch-depth",
         "node-version",
         "report",
+        "report-assignee",
         "retry",
         "runs-on",
         "setup",
@@ -57,6 +58,7 @@ test("the workflow is only called, and takes the inputs a caller writes", () => 
         "timeout-minutes": ["number", 240],
         "fetch-depth": ["number", 1],
         report: ["boolean", true],
+        "report-assignee": ["string", ""],
     });
 });
 
@@ -137,6 +139,10 @@ test("the report and the verdict run whatever the checks did, in that order", ()
         step("Report the nightly checks").with.results,
         "${{ steps.run.outputs.results }}",
     );
+    assert.equal(
+        step("Report the nightly checks").with["report-assignee"],
+        "${{ inputs.report-assignee }}",
+    );
     const verdict = step("Fail when a check failed");
     assert.equal(verdict.if, "${{ !cancelled() }}");
     assert.equal(verdict.env.FAILED, "${{ steps.run.outputs.failed }}");
@@ -198,13 +204,25 @@ test("every documented checks list is valid JSON the runner accepts", async () =
     const lists = blocks.map((b) =>
         b.jobs ? Object.values(b.jobs)[0].with.checks : b.with.checks,
     );
-    assert.equal(lists.length, 4);
+    assert.equal(lists.length, 5);
     for (const list of lists) assert.ok(parseChecks(list).length >= 1);
+});
+
+test("the documented report-check caller passes a report check and an assignee", async () => {
+    const { parseChecks } = await import("../actions/nightly-checks/run-checks.mjs");
+    const docs = read("docs/nightly-checks.md");
+    const block = docs.match(/## Report checks[\s\S]*?```yaml\n([\s\S]*?)```/)[1];
+    const { with: inputs } = parse(block);
+    const kinds = parseChecks(inputs.checks).map((check) => check.kind);
+    assert.ok(kinds.includes("report"));
+    assert.ok(kinds.includes("gate"));
+    assert.equal(typeof inputs["report-assignee"], "string");
 });
 
 test("the labels the reporter files with and the ci/slow label are in the registry", async () => {
     const { LABELS } = await import("../actions/nightly-report/nightly-report.mjs");
+    const { REPORT_LABELS } = await import("../actions/nightly-report/standing-report.mjs");
     const names = parse(read("labels.yml")).map((label) => label.name);
-    for (const name of [...LABELS, "ci/slow"])
+    for (const name of [...LABELS, ...REPORT_LABELS, "ci/slow"])
         assert.ok(names.includes(name), `labels.yml has no ${name}`);
 });

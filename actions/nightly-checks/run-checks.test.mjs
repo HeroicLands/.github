@@ -3,7 +3,7 @@
 /**
  * Runs the nightly check runner against real shell commands in a temporary
  * checkout: passing, failing, flaky, timed-out and skipped checks, the setup,
- * the log tails and the job summary.
+ * the log tails and the job summary, and report checks with their findings.
  *
  * @module
  */
@@ -15,7 +15,9 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import {
     ConfigError,
+    findingsOf,
     formatDuration,
+    MAX_FINDING,
     parseChecks,
     parseRetry,
     RESULT_MARKER,
@@ -55,13 +57,33 @@ async function run(checks, extra = {}) {
 describe("the checks input", () => {
     test("a valid list gets the default timeout and working directory", () => {
         assert.deepEqual(parseChecks('[{"name": "Tests", "command": "npm test"}]'), [
-            { name: "Tests", command: "npm test", timeoutMinutes: 120, workingDirectory: "." },
+            {
+                name: "Tests",
+                command: "npm test",
+                timeoutMinutes: 120,
+                workingDirectory: ".",
+                kind: "gate",
+            },
         ]);
         assert.deepEqual(
             parseChecks(
                 '[{"name": "Fonts", "command": "make", "timeout-minutes": 30, "working-directory": "tools"}]',
             )[0],
-            { name: "Fonts", command: "make", timeoutMinutes: 30, workingDirectory: "tools" },
+            {
+                name: "Fonts",
+                command: "make",
+                timeoutMinutes: 30,
+                workingDirectory: "tools",
+                kind: "gate",
+            },
+        );
+        assert.equal(
+            parseChecks('[{"name": "Refs", "command": "x", "kind": "report"}]')[0].kind,
+            "report",
+        );
+        assert.throws(
+            () => parseChecks('[{"name": "Refs", "command": "x", "kind": "warn"}]'),
+            /kind must be "gate" or "report"/,
         );
     });
 
@@ -270,12 +292,129 @@ describe("running the checks", () => {
     });
 });
 
+describe("report checks", () => {
+    test("findings are the warning lines, cleaned, cut, redacted and kept once", () => {
+        const secret = "s3cr3t-value-0123456789";
+        const text = [
+            "checking 12 notes",
+            "warning: a.md refers to missing-item",
+            "  warning: b.md refers to other-item\r",
+            "\x1b[33mwarning:\x1b[0m c.md links to gone",
+            "warning: a.md refers to missing-item",
+            "warning:",
+            `warning: token ${secret}`,
+            `warning: ${"x".repeat(MAX_FINDING + 10)}`,
+            "Warning: not a finding, the prefix is lower case",
+            "note: warning: not at the start",
+        ].join("\n");
+        const { findings, total } = findingsOf(text, [secret]);
+        assert.equal(total, 5);
+        assert.deepEqual(findings.slice(0, 4), [
+            "a.md refers to missing-item",
+            "b.md refers to other-item",
+            "c.md links to gone",
+            "token [REDACTED]",
+        ]);
+        assert.equal(findings[4], `${"x".repeat(MAX_FINDING)} [cut]`);
+    });
+
+    test("a credential that straddles the length limit is redacted whole before the cut", () => {
+        const secret = "s3cr3t-value-0123456789";
+        const pad = "p".repeat(MAX_FINDING - 10);
+        const { findings } = findingsOf(`warning: ${pad}${secret} tail`, [secret]);
+        assert.equal(findings.length, 1);
+        assert.ok(!findings[0].includes(secret.slice(0, 10)), "no part of the credential survives");
+        assert.ok(findings[0].startsWith(`${pad}[REDACTED]`));
+        const tail = tailOf(`${"q".repeat(495)}${secret}`, [secret]);
+        assert.ok(!tail.includes(secret.slice(0, 5)));
+        assert.match(tail, /^q{495}\[REDA \[cut\]$/);
+    });
+
+    test("a report check runs once, never fails the job, and records its findings", async () => {
+        const { results, failed, lines } = await run(
+            [
+                {
+                    name: "References",
+                    command:
+                        "echo 'warning: a.md refers to nothing'; echo 'warning: b.md too'; exit 1",
+                    kind: "report",
+                },
+                { name: "Tests", command: "true" },
+            ],
+            { NIGHTLY_RETRY: "2" },
+        );
+        assert.equal(failed, false);
+        const [refs, tests] = results.checks;
+        assert.equal(refs.kind, "report");
+        assert.equal(refs.result, "report");
+        assert.equal(refs.attempts, 1);
+        assert.deepEqual(refs.findings, ["a.md refers to nothing", "b.md too"]);
+        assert.equal(refs.findingsTotal, 2);
+        assert.equal(refs.outcome, "2 findings");
+        assert.equal(refs.interrupted, false, "an exit with findings is a whole run");
+        assert.equal(tests.kind, "gate");
+        assert.ok(lines.some((l) => l === "::group::References (report)"));
+        assert.ok(!lines.some((l) => l.startsWith("::error")));
+        const marker = lines.find((l) => l.startsWith(`${RESULT_MARKER} {"name":"References"`));
+        assert.match(marker, /"result":"report"/);
+    });
+
+    test("a clean report check has no findings", async () => {
+        const { results } = await run([
+            { name: "References", command: "echo all 40 notes resolve", kind: "report" },
+        ]);
+        assert.deepEqual(results.checks[0].findings, []);
+        assert.equal(results.checks[0].outcome, "0 findings");
+    });
+
+    test("a report check that cannot run gets one finding that says why", async () => {
+        const { results, failed } = await run([
+            { name: "Missing", command: "no-such-command-here", kind: "report" },
+            { name: "Crash", command: "echo boom >&2; exit 2", kind: "report" },
+            { name: "Nowhere", command: "true", kind: "report", "working-directory": "absent" },
+            {
+                name: "Slow",
+                command: "echo 'warning: early'; sleep 30 & wait",
+                kind: "report",
+                "timeout-minutes": 0.005,
+            },
+        ]);
+        assert.equal(failed, false);
+        const [missing, crash, nowhere, slow] = results.checks;
+        assert.equal(missing.findings.length, 1);
+        assert.match(
+            missing.findings[0],
+            /^report check could not run: exit 127 without a finding; the last line was: .*not found/,
+        );
+        assert.deepEqual(crash.findings, [
+            "report check could not run: exit 2 without a finding; the last line was: boom",
+        ]);
+        assert.deepEqual(nowhere.findings, [
+            "report check could not run: the working directory absent does not exist in the checkout",
+        ]);
+        assert.match(slow.findings[0], /^report check could not run: timed out after/);
+        assert.equal(slow.findings[1], "early");
+        assert.equal(slow.findingsTotal, 2);
+        for (const entry of [missing, crash, nowhere, slow]) assert.equal(entry.interrupted, true);
+    });
+
+    test("a failing setup skips the report checks too", async () => {
+        const { results } = await run([{ name: "References", command: "true", kind: "report" }], {
+            NIGHTLY_SETUP: "exit 1",
+            NIGHTLY_RETRY: "0",
+        });
+        assert.equal(results.checks[0].result, "skipped");
+        assert.equal(results.checks[0].kind, "report");
+    });
+});
+
 test("the summary table lists check, result, duration and attempts", () => {
     const table = summaryTable({
         setup: { name: "Setup", result: "pass", seconds: 61, attempts: 1 },
         checks: [
             { name: "Tests | all", result: "flaky", seconds: 1392, attempts: 2 },
             { name: "Fonts", result: "skipped", seconds: 0, attempts: 0 },
+            { name: "Refs", result: "report", outcome: "3 findings", seconds: 5, attempts: 1 },
         ],
     });
     assert.equal(
@@ -288,6 +427,7 @@ test("the summary table lists check, result, duration and attempts", () => {
             "| Setup | passed | 1m 1s | 1 |",
             "| Tests \\| all | flaky | 23m 12s | 2 |",
             "| Fonts | skipped |  | 0 |",
+            "| Refs | reported 3 findings | 5s | 1 |",
             "",
         ].join("\n"),
     );

@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import {
     fenced,
+    gateFailed,
+    gateFailedIn,
     issueTitle,
     LABELS,
     median,
@@ -24,6 +26,7 @@ import {
     report,
     trendOf,
 } from "./nightly-report.mjs";
+import { parseState, REPORT_TITLE } from "./standing-report.mjs";
 
 const REPO = "HeroicLands/demo";
 const WEB = "https://git.example.org/HeroicLands/demo";
@@ -40,11 +43,16 @@ function freshForge() {
     return {
         requests: [],
         failPost: false,
+        failAssign: false,
+        failIssues: false,
+        failRepo: false,
         orgLabels: [
             { id: 1, name: "type/bug" },
             { id: 2, name: "area/tests" },
             { id: 3, name: "flag/regression" },
             { id: 4, name: "area/devops" },
+            { id: 5, name: "type/task" },
+            { id: 6, name: "nightly-report" },
         ],
         repoLabels: [],
         issues: [],
@@ -148,11 +156,14 @@ function handle(req, res, body) {
     const list = (items) =>
         json(res, 200, page === 1 ? items : [], { "X-Total-Count": String(items.length) });
     let m;
+    if (req.method === "GET" && path === `/repos/${REPO}` && forge.failRepo)
+        return json(res, 500, { message: "unavailable" });
     if (req.method === "GET" && path === `/repos/${REPO}`)
         return json(res, 200, { default_branch: "main", html_url: WEB });
     if (req.method === "GET" && path === "/orgs/HeroicLands/labels") return list(forge.orgLabels);
     if (req.method === "GET" && path === `/repos/${REPO}/labels`) return list(forge.repoLabels);
     if (req.method === "GET" && path === `/repos/${REPO}/issues`) {
+        if (forge.failIssues) return json(res, 500, { message: `unavailable ${TOKEN}` });
         assert.equal(url.searchParams.get("state"), "open");
         return list(forge.issues.filter((i) => i.state === "open"));
     }
@@ -226,7 +237,13 @@ function handle(req, res, body) {
     }
     if ((m = path.match(/^\/repos\/HeroicLands\/demo\/issues\/(\d+)$/)) && req.method === "PATCH") {
         const issue = forge.issues.find((i) => i.number === Number(m[1]));
-        issue.state = JSON.parse(body).state;
+        const fields = JSON.parse(body);
+        if (fields.assignees) {
+            if (forge.failAssign) return json(res, 422, { message: "no such user" });
+            issue.assignees = fields.assignees.map((login) => ({ login }));
+        }
+        if (fields.state) issue.state = fields.state;
+        if (fields.body !== undefined) issue.body = fields.body;
         return json(res, 201, issue);
     }
     return json(res, 404, { message: `no route ${req.method} ${path}` });
@@ -276,10 +293,32 @@ function entry(name, result, extra = {}) {
 
 let files = 0;
 
+/** A report check entry as the runner writes it. */
+function reportEntry(name, findings, extra = {}) {
+    return {
+        name,
+        command: `node check-${name.toLowerCase()}.mjs`,
+        workingDirectory: ".",
+        timeoutMinutes: 120,
+        kind: "report",
+        result: "report",
+        attempts: 1,
+        seconds: 30,
+        outcome: `${findings.length} ${findings.length === 1 ? "finding" : "findings"}`,
+        tail: "",
+        findings,
+        findingsTotal: findings.length,
+        ...extra,
+    };
+}
+
 /** Reports the given entries as a scheduled night on main. */
-function night(checks, env = {}, setup = null) {
+function night(checks, env = {}, setup = null, startedAt = "2026-12-24T08:15:00.000Z") {
     const path = join(scratch, `results-${++files}.json`);
-    writeFileSync(path, JSON.stringify({ version: 1, sha: HEAD, retry: 1, setup, checks }));
+    writeFileSync(
+        path,
+        JSON.stringify({ version: 1, startedAt, sha: HEAD, retry: 1, setup, checks }),
+    );
     return report({
         GITHUB_SERVER_URL: api,
         GITHUB_API_URL: `${api}/api/v1`,
@@ -591,10 +630,48 @@ describe("when the reporter writes nothing", () => {
         assert.ok(outcome.summary.some((l) => /only a run on main/.test(l)));
     });
 
-    test("a scheduled run without a token is an error", async () => {
+    test("a scheduled run without a token is an error when a gate failed", async () => {
         const outcome = await night([entry("Tests", "fail")], { NIGHTLY_TOKEN: "" });
         assert.match(outcome.errors[0], /No issue token/);
         assert.deepEqual(forge.requests, []);
+    });
+
+    test("a missing token is a warning when every gate passed or every check reports", async () => {
+        for (const checks of [
+            [entry("Tests", "pass"), reportEntry("References", ["x"])],
+            [reportEntry("References", ["x"])],
+        ]) {
+            const outcome = await night(checks, { NIGHTLY_TOKEN: "" });
+            assert.deepEqual(outcome.errors, []);
+            assert.match(outcome.warnings[0], /No issue token/);
+        }
+        assert.deepEqual(forge.requests, []);
+    });
+
+    test("an unreadable repository or issue list is a warning unless a gate failed", async () => {
+        forge.failRepo = true;
+        const repo = await night([reportEntry("References", ["x"]), entry("Tests", "pass")]);
+        assert.deepEqual(repo.errors, []);
+        assert.ok(repo.warnings.some((w) => /^The repository could not be read/.test(w)));
+        const repoGate = await night([entry("Tests", "fail")]);
+        assert.match(repoGate.errors[0], /^The repository could not be read/);
+
+        forge.failRepo = false;
+        forge.failIssues = true;
+        const issues = await night([reportEntry("References", ["x"])]);
+        assert.deepEqual(issues.errors, []);
+        const line = issues.warnings.find((w) => /^The open issues could not be read/.test(w));
+        assert.ok(line);
+        assert.ok(!line.includes(TOKEN));
+        const issuesGate = await night([reportEntry("References", ["x"]), entry("Tests", "fail")]);
+        assert.match(issuesGate.errors[0], /^The open issues could not be read/);
+        assert.deepEqual(writes(), []);
+    });
+
+    test("a failed setup or gate counts as a gate failure; a report check never does", () => {
+        assert.equal(gateFailed([entry("Setup", "fail")]), true);
+        assert.equal(gateFailed([reportEntry("References", ["x"]), entry("Tests", "pass")]), false);
+        assert.equal(gateFailedIn({ NIGHTLY_RESULTS: join(scratch, "absent.json") }), true);
     });
 
     test("missing results are a warning, not a failure", async () => {
@@ -604,6 +681,159 @@ describe("when the reporter writes nothing", () => {
         });
         assert.deepEqual(outcome.errors, []);
         assert.match(outcome.warnings[0], /No results were written/);
+    });
+});
+
+describe("report checks", () => {
+    const reportIssue = () => forge.issues.find((i) => i.title === REPORT_TITLE);
+
+    test("the first night files the report issue with its labels and no new marks", async () => {
+        const outcome = await night([
+            reportEntry("References", [
+                "a.md refers to missing-item",
+                "b.md refers to @someone #4",
+            ]),
+            entry("Tests", "pass"),
+        ]);
+        assert.deepEqual(outcome.errors, []);
+        assert.equal(forge.issues.length, 1);
+        const issue = reportIssue();
+        assert.deepEqual(issue.labels, [5, 2, 6]);
+        assert.match(
+            issue.body,
+            /## References\n\n2 findings\. None is marked new, because no earlier night/,
+        );
+        assert.ok(issue.body.includes("- `a.md refers to missing-item`"));
+        assert.ok(
+            issue.body.includes("- `b.md refers to @someone #4`"),
+            "a finding is a code span",
+        );
+        assert.ok(issue.body.includes(`Run: ${WEB}/actions/runs/${RUN_ID}`));
+        assert.match(
+            issue.body,
+            new RegExp(
+                `\\| 2026-12-24 \\| \\[run\\]\\(${WEB}/actions/runs/${RUN_ID}\\) \\| 2 \\| not known \\| 0 \\|`,
+            ),
+        );
+        assert.ok(!issue.assignees, "no assignee is configured");
+        assert.ok(outcome.actions.some((a) => a.check === REPORT_TITLE && a.action === "filed"));
+        assert.ok(outcome.summary.includes("- **References** reported 2 findings."));
+    });
+
+    test("the next night replaces the body, marks the new findings and strikes the resolved", async () => {
+        await night(
+            [reportEntry("References", ["old one", "kept one"])],
+            {},
+            null,
+            "2026-12-23T08:15:00Z",
+        );
+        const number = reportIssue().number;
+        const outcome = await night([reportEntry("References", ["kept one", "fresh one"])]);
+        assert.equal(forge.issues.length, 1, "the same issue is updated");
+        assert.equal(forge.comments.length, 0);
+        const issue = reportIssue();
+        assert.equal(issue.number, number);
+        assert.equal(issue.state, "open");
+        assert.match(issue.body, /2 findings, 1 new since the last night\./);
+        assert.ok(
+            issue.body.indexOf("- **new** `fresh one`") < issue.body.indexOf("- `kept one`"),
+            "new findings come first",
+        );
+        assert.match(issue.body, /Resolved since the last night:\n\n- ~~`old one`~~/);
+        const rows = issue.body.match(/^\| 2026-12-2\d .*$/gm);
+        assert.deepEqual(
+            rows.map((r) => r.replace(/\[run\]\([^)]*\)/, "run")),
+            ["| 2026-12-24 | run | 2 | 1 | 1 |", "| 2026-12-23 | run | 2 | not known | 0 |"],
+        );
+        assert.ok(outcome.actions.some((a) => a.action === "updated" && a.number === number));
+        assert.ok(!writes().some((r) => r.body?.state), "the report issue is never closed");
+    });
+
+    test("a night without findings writes No findings and keeps seven nights", async () => {
+        for (let day = 10; day < 19; day++) {
+            await night(
+                [reportEntry("References", [`finding ${day}`])],
+                {},
+                null,
+                `2026-12-${day}T08:00:00Z`,
+            );
+        }
+        await night([reportEntry("References", [])]);
+        const body = reportIssue().body;
+        assert.match(body, /Commit: .*\n\nNo findings\.\n\n## References\n\nNo findings\./);
+        assert.match(body, /Resolved since the last night:\n\n- ~~`finding 18`~~/);
+        const rows = body.match(/^\| 2026-12-\d\d .*$/gm);
+        assert.equal(rows.length, 7);
+        assert.match(rows[0], /^\| 2026-12-24 /);
+        assert.match(rows[6], /^\| 2026-12-13 /);
+    });
+
+    test("a long list is cut with a count and the run link", async () => {
+        const many = Array.from({ length: 60 }, (_, i) => `finding ${i}`);
+        await night([reportEntry("References", many.slice(0, 55), { findingsTotal: 60 })]);
+        const body = reportIssue().body;
+        assert.equal((body.match(/^- `finding/gm) ?? []).length, 50);
+        assert.ok(body.includes(`- and 10 more in the run log: ${WEB}/actions/runs/${RUN_ID}`));
+        assert.equal(parseState(body).checks.References.complete, false);
+    });
+
+    test("an open report issue is assigned to the configured login, once", async () => {
+        await night([reportEntry("References", ["x"])], { NIGHTLY_REPORT_ASSIGNEE: "toasty" });
+        assert.deepEqual(reportIssue().assignees, [{ login: "toasty" }]);
+        const before = writes().length;
+        await night([reportEntry("References", ["x"])], { NIGHTLY_REPORT_ASSIGNEE: "toasty" });
+        const after = writes().slice(before);
+        assert.equal(after.length, 1, "only the body is written once the login is assigned");
+    });
+
+    test("a failed assignment or write is a warning and the job does not fail", async () => {
+        forge.failAssign = true;
+        const assigned = await night([reportEntry("References", ["x"])], {
+            NIGHTLY_REPORT_ASSIGNEE: "nobody",
+        });
+        assert.deepEqual(assigned.errors, []);
+        assert.ok(assigned.warnings.some((w) => /could not be assigned to nobody/.test(w)));
+        assert.ok(reportIssue());
+
+        forge.issues = [];
+        forge.failPost = true;
+        const failed = await night([reportEntry("References", ["x"])]);
+        assert.deepEqual(failed.errors, []);
+        assert.ok(
+            failed.warnings.some((w) => /^The report issue could not be written: POST/.test(w)),
+        );
+        assert.ok(failed.warnings.every((w) => !w.includes(TOKEN)));
+    });
+
+    test("a failing gate check still files its issue beside the report", async () => {
+        await night([reportEntry("References", ["x"]), entry("Tests", "fail")]);
+        assert.deepEqual(forge.issues.map((i) => i.title).sort(), [
+            "Nightly check failed: demo: Tests",
+            REPORT_TITLE,
+        ]);
+    });
+
+    test("a pull-request run lists the findings in the summary and writes nothing", async () => {
+        const outcome = await night([reportEntry("References", ["x"])], {
+            GITHUB_EVENT_NAME: "pull_request",
+            GITHUB_REF: "refs/pull/4/merge",
+        });
+        assert.deepEqual(forge.requests, []);
+        assert.ok(outcome.summary.includes("- **References** reported 1 finding."));
+    });
+
+    test("a night whose setup failed leaves the report issue as it was", async () => {
+        const outcome = await night(
+            [reportEntry("References", [], { result: "skipped", attempts: 0 })],
+            {},
+            entry("Setup", "fail", { command: "npm ci" }),
+        );
+        assert.ok(!reportIssue());
+        assert.ok(
+            outcome.summary.includes(
+                "- No report check ran, so the report issue is left as it was.",
+            ),
+        );
     });
 });
 

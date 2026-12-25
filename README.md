@@ -836,10 +836,13 @@ absent from the runner, and gives the build step no forge token.
 `nightly` runner label, through `actions/nightly-checks`. It retries a failing
 check once. `actions/nightly-report` then files one issue for each check that
 still fails, comments on that issue while the check keeps failing, and closes
-it when the check passes. A pull request with the `ci/slow` label runs the same
+it when the check passes. A check with `"kind": "report"` never fails the job:
+the lines its command prints that start with `warning:` go into one standing
+issue, `Nightly reference report`, which each night updates with the new and
+resolved findings. A pull request with the `ci/slow` label runs the same
 checks and reports in its job summary alone.
 [Nightly checks](docs/nightly-checks.md) shows the caller, the schedule, the
-inputs and the issue format.
+inputs, the issue format and the report checks.
 
 ### Pull-request checks
 
@@ -880,7 +883,8 @@ bot token and passing every input to the action.
 defaults, to its two secrets passed by name and each handed to one step, to
 actions pinned by SHA, to the runner label its caller chooses, to read-only
 permissions, and to a report that runs whatever the checks did. It also holds
-the documented caller to its three triggers and the `ci/slow` label.
+the documented caller to its three triggers and the `ci/slow` label, and the
+documented report-check caller to a report check and an assignee.
 
 ```bash
 npm ci --prefix ci

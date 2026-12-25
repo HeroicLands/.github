@@ -117,3 +117,8 @@
   color: 1d76db
   description: On a pull request, runs the repository's nightly checks on each push
   exclusive: false
+
+- name: nightly-report
+  color: c5def5
+  description: The standing issue that lists the findings of the nightly report checks
+  exclusive: false

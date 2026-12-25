@@ -9,9 +9,15 @@ description: >-
   check, which failed and then passed on a retry, comments on its open issue or
   is listed in the job summary, and never files one. Each comment gives the
   check's duration, with a warning above 1.5 times the median of the last seven
-  green nights. Only a scheduled or manual run on the default branch writes to
-  the forge; any other run writes the job summary alone. Uses the forge API at
-  the runner's GITHUB_API_URL. Fails when a write fails.
+  green nights. A report check files no issue of its own: its findings replace
+  the body of one standing issue, "Nightly reference report", labelled
+  type/task, area/tests and nightly-report, which marks the findings new since
+  the last night, lists the resolved ones and keeps seven nights of counts. The
+  report issue is never closed, and a failure to write it is a warning. Only a
+  scheduled or manual run on the default branch writes to the forge; any other run writes the job summary alone. Uses the forge API at
+  the runner's GITHUB_API_URL. Fails when a write fails. A missing token or an
+  unreadable repository or issue list is a warning when no gate check failed,
+  and an error when the setup or a gate check failed.
 
 inputs:
   token:
@@ -34,6 +40,12 @@ inputs:
     description: The repository as owner/repo. Empty means the workflow's own.
     required: false
     default: ""
+  report-assignee:
+    description: >-
+      A forge login the report issue is assigned to. Empty leaves it
+      unassigned.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -45,4 +57,5 @@ runs:
         NIGHTLY_RESULTS: ${{ inputs.results }}
         NIGHTLY_REPORT: ${{ inputs.report }}
         NIGHTLY_REPOSITORY: ${{ inputs.repository }}
+        NIGHTLY_REPORT_ASSIGNEE: ${{ inputs.report-assignee }}
       run: node "$GITHUB_ACTION_PATH/nightly-report.mjs"

@@ -2,7 +2,8 @@
 name: Nightly checks
 
 # Run a repository's slow checks on the nightly runner, retry a failure once,
-# and report each failing check as an issue.
+# and report each failing check as an issue. A report check never fails the
+# job; its findings go into one standing report issue that each night updates.
 #
 # Called as `HeroicLands/.github/.gitea/workflows/nightly-checks.yml@<ref>`
 # from a workflow in the repository that names its checks and its schedule;
@@ -11,7 +12,7 @@ name: Nightly checks
 # The job summary lists each check's result, duration and attempts. Only a
 # scheduled or manual run on the default branch writes issues; a pull-request
 # run, started by the `ci/slow` label, reports in its summary alone. The job
-# fails when the setup or any check failed, after the report is written.
+# fails when the setup or any gate check failed, after the report is written.
 
 on:
     workflow_call:
@@ -19,10 +20,13 @@ on:
             checks:
                 description: >-
                     A JSON array of the checks, each `{"name", "command"}` with
-                    an optional `"timeout-minutes"` (120 by default) and
-                    `"working-directory"` (a path inside the checkout). The
-                    name keys the check's issue, so renaming a check starts a
-                    new one.
+                    an optional `"timeout-minutes"` (120 by default),
+                    `"working-directory"` (a path inside the checkout) and
+                    `"kind"`: `"gate"` (the default) fails the job and files
+                    an issue, `"report"` lists the lines its command prints
+                    that start with `warning:` in the standing report issue
+                    and never fails. The name keys the check's issue, so
+                    renaming a check starts a new one.
                 required: true
                 type: string
             setup:
@@ -72,6 +76,14 @@ on:
                 required: false
                 default: true
                 type: boolean
+            report-assignee:
+                description: >-
+                    A forge login the standing report issue is assigned to,
+                    such as the repository's owner. Empty leaves it
+                    unassigned.
+                required: false
+                default: ""
+                type: string
         secrets:
             RELEASE_BOT_TOKEN:
                 description: >-
@@ -137,6 +149,7 @@ jobs:
                   token: ${{ secrets.RELEASE_BOT_TOKEN }}
                   results: ${{ steps.run.outputs.results }}
                   report: ${{ inputs.report }}
+                  report-assignee: ${{ inputs.report-assignee }}
 
             # A missing result counts as a failure: the run step ended early.
             - name: Fail when a check failed
