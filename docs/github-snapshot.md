@@ -225,6 +225,47 @@ name that starts with `GITHUB_`.
 The GitHub repository is always the one with the caller's own full name. The
 workflow takes no repository input.
 
+## Foundry releases
+
+A Foundry package repository makes its GitHub Release in the shared workflow
+`release-foundry-package.yml`. The workflow's "Create GitHub Release" step
+runs the action `actions/github-release`. Foundry installs and updates read
+their files from that Release.
+
+The step waits until the release tag is on GitHub. The caller's input
+`github-release-mode` says what the step waits for.
+
+- **`mirrored`, the default.** GitHub's tag must name the forge commit. The
+  push mirror delivers such a tag. A snapshot tag names the snapshot commit,
+  so this mode fails once the mirror is off.
+- **`snapshot`.** GitHub's tag must name a commit whose tree equals the tree
+  of the forge tag. A snapshot commit has exactly that tree, so a snapshot tag
+  passes. A tag from the push mirror names the forge commit itself, so it
+  passes too.
+
+The release run pushes the tag to the forge. That push also starts the
+repository's `github-snapshot.yml`. The two runs are independent, so the
+release step polls GitHub for the tag. In `snapshot` mode it waits up to 30
+minutes. When GitHub's tag has another tree, the step fails at once. The
+message names the tag, both tree ids and the time waited. When no tag arrives
+in time, the step fails and says the snapshot job has not pushed it.
+
+A failed release is re-run after the snapshot is on GitHub. The re-run finds
+the tag on HEAD and resumes the release. A re-run pushes no tag, so it starts
+no snapshot run. A failed snapshot run is therefore re-run by hand first, in
+`release` mode for the tag.
+
+The caller sets the mode in its `.gitea/workflows/release.yml`:
+
+```yaml
+jobs:
+  release:
+    uses: HeroicLands/.github/.gitea/workflows/release-foundry-package.yml@<commit>
+    with:
+      package-kind: system
+      github-release-mode: snapshot
+```
+
 ## Turning it on for a repository
 
 The owner takes these steps once for each repository, in this order.
@@ -233,19 +274,25 @@ The owner takes these steps once for each repository, in this order.
 2. Add the secret `GH_PUSH_TOKEN` on the forge. It is the GitHub credential the
    push mirror uses today, with contents read and write. The secret can sit on
    the repository or on the organization.
-3. Turn off the forge's push mirror for the repository, under Settings →
+3. In a Foundry package repository, switch the release caller to
+   `github-release-mode: snapshot` and merge it, as
+   [Foundry releases](#foundry-releases) shows. The caller's pin must name a
+   commit of `release-foundry-package.yml` that has the input. This step comes
+   before the mirror goes off. Without it, the next release fails to make its
+   GitHub Release. Other repositories skip this step.
+4. Turn off the forge's push mirror for the repository, under Settings →
    Repository → Mirror Settings. A mirror that stays on pushes the forge history
    back over the snapshots.
-4. Run the caller by hand with `mode: backfill`, `force: true` and
+5. Run the caller by hand with `mode: backfill`, `force: true` and
    `delete-other-refs` left `false`. The run replaces GitHub's `main` with the
    chain of snapshots and moves every release tag to its snapshot. GitHub
    Releases stay attached, because they are attached by tag name.
-5. Check GitHub's history. It lists one commit for each release, each with the
+6. Check GitHub's history. It lists one commit for each release, each with the
    message `Release v<version>`.
-6. Read the run's job summary. It lists every GitHub branch other than `main`
+7. Read the run's job summary. It lists every GitHub branch other than `main`
    and every GitHub tag that is not a release tag. Each listed ref still exposes
    the forge's history.
-7. Run the caller again with `mode: backfill`, `force: true` and
+8. Run the caller again with `mode: backfill`, `force: true` and
    `delete-other-refs: true`. Setting `delete-other-refs` is the owner's
    approval to delete every listed ref. The run deletes them after the chain is
    in place.
@@ -262,3 +309,8 @@ but GitHub can still serve them by id.
 `actions/github-snapshot/github-snapshot.test.mjs` runs offline with
 `node --test`. It builds a forge, a checkout and a bare repository standing in
 for GitHub in temporary directories, and never reaches a real remote.
+
+`actions/github-release/github-release.test.mjs` tests the `snapshot` mode
+against a local stand-in for GitHub's API. It covers a tag with the forge
+tag's tree, a tag with another tree, a tag that never arrives, and the
+unchanged `mirrored` mode.

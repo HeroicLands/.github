@@ -19,7 +19,10 @@ name: Version and Release
 #     the release instead of reporting nothing to release, so a re-run after a
 #     failed upload finishes the job.
 #   * The GitHub Release is made by `actions/github-release` with
-#     `GH_RELEASE_TOKEN`, once the push mirror has delivered the tag to GitHub.
+#     `GH_RELEASE_TOKEN`, once the tag is on GitHub. `github-release-mode`
+#     says how it gets there: the push mirror delivers it (`mirrored`), or the
+#     repository's own `github-snapshot.yml` pushes a snapshot commit with the
+#     tag's tree (`snapshot`).
 #   * Once the Release is published, `actions/stamp-release-milestone` gives
 #     its pull requests and the issues they close the milestone `v<version>`.
 #     Stamping never fails the release.
@@ -134,6 +137,19 @@ on:
                     does it and ends in `package-build pdf`.
                 required: false
                 default: ""
+                type: string
+            github-release-mode:
+                description: >-
+                    How the release tag reaches GitHub, passed to
+                    `actions/github-release` as `target-mode`. `mirrored`, the
+                    default, waits for the forge's push mirror to deliver the
+                    tag at the forge commit. `snapshot` waits for the
+                    repository's `github-snapshot.yml` run, started by the same
+                    tag push, to push a snapshot commit whose tree equals the
+                    tag's tree. A repository switches to `snapshot` before its
+                    push mirror is turned off; see docs/github-snapshot.md.
+                required: false
+                default: mirrored
                 type: string
             node-version:
                 description: >-
@@ -885,11 +901,23 @@ jobs:
                   git tag "$TAG" HEAD
                   git push origin "refs/tags/$TAG"
 
-            # Waits for the mirror to deliver the tag to GitHub at this commit,
-            # then creates the GitHub Release as a draft, uploads and checks
+            # Waits for the tag to reach GitHub, then creates the GitHub Release
+            # as a draft, uploads and checks
             # every asset, and publishes it. The tag and the assets are
             # attached before the release is visible, so no installed copy can
             # fetch a release whose assets are still uploading.
+            #
+            # In `mirrored` mode the push mirror delivers the tag at this
+            # commit. In `snapshot` mode the "Tag the release" push above also
+            # starts the repository's `github-snapshot.yml`, a separate run that
+            # pushes a snapshot commit with this tag's tree. The two runs are
+            # independent, so this step waits for the snapshot. It waits longer
+            # than for the mirror, because the snapshot run first needs a free
+            # runner and a full checkout. A run that times out is re-run once
+            # the snapshot is on GitHub; the tag already names HEAD, so the
+            # release resumes. A resumed run pushes no tag and so starts no
+            # snapshot run: a failed snapshot run is re-run by hand first, in
+            # `release` mode for the tag.
             #
             # `prerelease` and `make-latest` are set together and always
             # explicitly: an unlabelled patch release would be published as the
@@ -905,6 +933,8 @@ jobs:
               with:
                   token: ${{ secrets.GH_RELEASE_TOKEN }}
                   tag: ${{ steps.decide.outputs.tag }}
+                  target-mode: ${{ inputs.github-release-mode }}
+                  wait-seconds: ${{ inputs.github-release-mode == 'snapshot' && '1800' || '900' }}
                   name: Release ${{ steps.decide.outputs.tag }}
                   body-path: build/release-notes.md
                   prerelease: ${{ steps.decide.outputs.prerelease }}

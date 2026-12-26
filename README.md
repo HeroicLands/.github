@@ -395,6 +395,7 @@ jobs:
 | `build-script` | `build:noci` | the npm script that builds and verifies the tree |
 | `website-images` | `false` | build and attach the website image ZIP and checksum in a separate job; requires package-build with `release --no-website-images` support |
 | `post-release-script` | `""` | an npm script run after the Release, same job, built tree intact |
+| `github-release-mode` | `mirrored` | how the tag reaches GitHub: `mirrored` waits for the push mirror; `snapshot` waits for the repository's `github-snapshot.yml` run (see [GitHub snapshots](docs/github-snapshot.md)) |
 | `node-version` | `CI_NODE_VERSION`, or `24` when unset | explicit caller overrides take precedence |
 
 `permissions` are declared by the **caller**, not here. A reusable workflow
@@ -728,8 +729,12 @@ The release sequence:
    Generated Info manuals and their `dir` index are included as sibling assets.
 5. **Tag.** The job pushes `v<version>` to the forge with the bot's token. A
    resumed run skips this step.
-6. **GitHub Release.** `actions/github-release` waits for the push mirror to
-   deliver the tag to GitHub at the same commit, creates the release as a draft,
+6. **GitHub Release.** `actions/github-release` waits for the tag to reach
+   GitHub. With `github-release-mode: mirrored`, the default, the push mirror
+   delivers it at the same commit. With `snapshot`, the repository's
+   `github-snapshot.yml` run, started by the same tag push, pushes a snapshot
+   commit with the same tree; the step waits up to 30 minutes for it. The
+   action then creates the release as a draft,
    uploads and checks every asset, and publishes it with `prerelease` and
    `make-latest` set explicitly. `GH_RELEASE_TOKEN` is a GitHub token with
    Contents read and write; the job writes no git ref on GitHub.
@@ -1652,10 +1657,12 @@ git tag --contains <sha> --sort=version:refname | head -n 1
 
 Publishes the GitHub Release for a tag that another forge owns. The default
 `mirrored` mode waits for the push mirror and requires GitHub's tag to name the
-same commit as the local tag. The explicit `artifact` mode publishes built
-files against a verified commit already in the public GitHub repository. It
-creates a missing version tag at that public commit without transferring git
-objects or source history.
+same commit as the local tag. The `snapshot` mode waits for
+`actions/github-snapshot` to push the tag and requires GitHub's tag to name a
+commit with the same tree as the local tag. The explicit `artifact` mode
+publishes built files against a verified commit already in the public GitHub
+repository. It creates a missing version tag at that public commit without
+transferring git objects or source history.
 
 ```yaml
 # a step in the release job, after the tag is pushed to the forge and the
@@ -1680,14 +1687,14 @@ objects or source history.
 | --- | --- | --- |
 | `token` | — | a GitHub token with Contents read and write on the release repository |
 | `tag` | — | the tag to release; it must exist in the checkout |
-| `target-mode` | `mirrored` | `mirrored` requires the local tag's commit; `artifact` requires an explicit public commit |
-| `public-target-sha` | none | full 40-character commit SHA reachable from the public default branch; required in artifact mode, forbidden in mirrored mode |
+| `target-mode` | `mirrored` | `mirrored` requires the local tag's commit; `snapshot` requires a commit with the local tag's tree; `artifact` requires an explicit public commit |
+| `public-target-sha` | none | full 40-character commit SHA reachable from the public default branch; required in artifact mode, forbidden in mirrored and snapshot mode |
 | `name` | the tag | the release title |
 | `body-path` | none | the release notes; at most 125,000 characters |
 | `prerelease` | — | the literal `true` or `false` |
 | `make-latest` | — | the literal `true` or `false`; `true` with `prerelease: true` is refused |
-| `files` | — | newline-separated globs; mirrored mode permits unmatched globs, artifact mode requires every pattern to match and complete ZIP/checksum pairs |
-| `wait-seconds` | `900` | how long to wait for tag visibility after mirror delivery or artifact tag creation |
+| `files` | — | newline-separated globs; mirrored and snapshot modes permit unmatched globs, artifact mode requires every pattern to match and complete ZIP/checksum pairs |
+| `wait-seconds` | `900` | how long to wait for the tag on GitHub: for mirror delivery, for the snapshot job's push, or after artifact tag creation |
 | `poll-seconds` | `15` | the pause between checks for the tag, and for Latest |
 | `api-url` | `https://api.github.com` | |
 | `uploads-url` | `https://uploads.github.com` | |
@@ -1793,7 +1800,15 @@ the run. Every Foundry manifest among the files (a JSON file with `manifest` or
    fails the run before anything is written, because a release is never
    attached to a tag the mirror delivered differently. After `wait-seconds` it
    fails, saying the push mirror has not delivered the tag to GitHub and to
-   re-run once it has. Artifact mode verifies its explicit public commit and
+   re-run once it has. In snapshot mode, the tree the tag names in the
+   checkout is the expected one. The action polls the same address. Once the
+   tag appears, it reads the tree of the tag's commit with
+   `GET /repos/<owner>/<repo>/git/commits/<sha>`. The same tree is a success,
+   whether the tag names a snapshot commit or the forge commit itself. Another
+   tree fails at once, naming the tag, both tree ids and the time waited,
+   because the snapshot job never moves a tag it has pushed. After
+   `wait-seconds` it fails, saying the snapshot job has not pushed the tag.
+   Artifact mode verifies its explicit public commit and
    creates only a missing tag, as described above.
 2. **An existing release.** A published release for the tag whose assets match
    the files by name, size and digest, and whose prerelease flag matches, is a
@@ -1801,7 +1816,7 @@ the run. Every Foundry manifest among the files (a JSON file with `manifest` or
    release is never edited here. A draft for the tag, found by reading every
    page of releases, is reused and its fields brought up to date.
 3. **Draft.** Otherwise a draft is created with the tag, name, body and
-   prerelease flag. Mirrored mode omits `target_commitish`. Artifact mode
+   prerelease flag. Mirrored and snapshot modes omit `target_commitish`. Artifact mode
    supplies the verified public SHA as `target_commitish`, so a tag that
    disappears during creation cannot select the repository's default branch.
 4. **Upload.** Every asset already on the draft is deleted, then each file is

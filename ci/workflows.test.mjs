@@ -163,6 +163,16 @@ test("release: the script names, the asset guard and the release asset list", ()
     assert.equal(b.get("Create GitHub Release").uses, "HeroicLands/.github/actions/github-release@ee497e9ee62ed234fd83797621ce910bc94bf29d");
 });
 
+test("release: the caller chooses how the tag reaches GitHub, and mirrored stays the default", () => {
+    const workflow = load(GITEA, "release-foundry-package.yml");
+    const input = workflow.on.workflow_call.inputs["github-release-mode"];
+    assert.deepEqual(input, { ...input, required: false, default: "mirrored", type: "string" });
+    const step = stepsByName(workflow, "release").get("Create GitHub Release");
+    assert.equal(step.with["target-mode"], "${{ inputs.github-release-mode }}");
+    assert.equal(step.with["wait-seconds"], "${{ inputs.github-release-mode == 'snapshot' && '1800' || '900' }}");
+    assert.equal(step.with["public-target-sha"], undefined);
+});
+
 test("release: optional Info files travel with the existing assets", () => {
     const workflow = load(GITEA, "release-foundry-package.yml");
     const job = workflow.jobs.release;

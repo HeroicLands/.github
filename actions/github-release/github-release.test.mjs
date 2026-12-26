@@ -51,16 +51,17 @@ function checkout({ repository = `git+${SITE}.git`, annotated = false, module = 
     writeFileSync(join(dir, "build/dist/module.zip.sha256"), `${digest(Buffer.alloc(4096, 7)).slice(7)}  module.zip\n`);
     writeFileSync(join(dir, "build/dist/scratch-metadata.jsonl"), '{"id":"a"}\n');
     writeFileSync(join(dir, "build/release-notes.md"), notes);
-    return { dir, commit: git(dir, "rev-parse", "HEAD"), local: (path) => readFileSync(join(dir, path)) };
+    return { dir, commit: git(dir, "rev-parse", "HEAD"), tree: git(dir, "rev-parse", "HEAD^{tree}"), local: (path) => readFileSync(join(dir, path)) };
 }
 
 /**
  * A fake of GitHub's REST API, its uploads host and the web host's download
  * redirects, on one server. Releases and refs are built from recorded
  * responses. `ref.after` is how many polls answer 404 before the tag appears;
- * `ref.firstDelayMs` delays the first tag response.
+ * `ref.firstDelayMs` delays the first tag response. `trees` maps a commit id to
+ * the tree id GitHub reports for it.
  */
-async function github({ ref, publicCommit, returnedCommit = publicCommit, defaultCommit = "e".repeat(40), comparisonStatus = "behind", comparisonBase, comparisonMergeBase, privateRepository = false, defaultBranch = "main", missingDigest = false, createRace, refuseRef = false, releases = [], latest, freezeLatest = false, shortBy = 0, redirectTag } = {}) {
+async function github({ ref, trees = {}, publicCommit, returnedCommit = publicCommit, defaultCommit = "e".repeat(40), comparisonStatus = "behind", comparisonBase, comparisonMergeBase, privateRepository = false, defaultBranch = "main", missingDigest = false, createRace, refuseRef = false, releases = [], latest, freezeLatest = false, shortBy = 0, redirectTag } = {}) {
     const state = { requests: [], releases: [], nextId: 500, nextAsset: 9000, latest, polls: 0 };
     const template = fixture("github-release.json");
     state.release = (fields) => {
@@ -102,6 +103,10 @@ async function github({ ref, publicCommit, returnedCommit = publicCommit, defaul
 
         if (req.method === "GET" && path === `${api}/git/commits/${publicCommit}`) {
             return send(200, { sha: returnedCommit });
+        }
+        let commit = new RegExp(`^${api}/git/commits/([0-9a-f]{40})$`).exec(path);
+        if (req.method === "GET" && commit && Object.hasOwn(trees, commit[1])) {
+            return send(200, { sha: commit[1], tree: { sha: trees[commit[1]] } });
         }
         if (req.method === "GET" && path === api) return send(200, { private: privateRepository, default_branch: defaultBranch });
         if (req.method === "GET" && path === `${api}/git/ref/heads/${defaultBranch}`) return send(200, { ref: `refs/heads/${defaultBranch}`, object: { type: "commit", sha: defaultCommit } });
@@ -597,6 +602,7 @@ for (const env of [
     { ...artifactMode, RELEASE_PUBLIC_TARGET_SHA: ` ${PUBLIC_COMMIT}` },
     { ...artifactMode, RELEASE_TARGET_MODE: "automatic" },
     { RELEASE_PUBLIC_TARGET_SHA: PUBLIC_COMMIT },
+    { RELEASE_TARGET_MODE: "snapshot", RELEASE_PUBLIC_TARGET_SHA: PUBLIC_COMMIT },
 ]) {
     test(`invalid artifact input stops before HTTP: ${JSON.stringify(env)}`, async () => {
         const c = checkout();
@@ -776,6 +782,88 @@ test("mirrored callers retain optional globs and the legacy missing-digest behav
     const out = await run(c.dir, fake);
     assert.equal(out.status, 0, out.stderr);
     assert.ok(!fake.requests.some((r) => r.path.includes("/compare/") || r.path.includes("/git/commits/")));
+});
+
+const SNAPSHOT_COMMIT = "5".repeat(40);
+const snapshotMode = { RELEASE_TARGET_MODE: "snapshot" };
+const tagAddress = `repos/${OWNER}/${REPO}/git/ref/tags/${TAG}`;
+
+for (const annotated of [false, true]) {
+    test(`snapshot mode waits for a ${annotated ? "annotated" : "lightweight"} snapshot tag with the forge tag's tree, then publishes`, async () => {
+        const c = checkout();
+        const fake = await github({ ref: { sha: SNAPSHOT_COMMIT, after: 2, annotated }, trees: { [SNAPSHOT_COMMIT]: c.tree } });
+        const out = await run(c.dir, fake, snapshotMode);
+        assert.equal(out.status, 0, out.stderr);
+        assert.match(out.stdout, new RegExp(`${TAG} is on GitHub at 5555555 with the forge tag's tree ${c.tree.slice(0, 7)} \\(poll 3, \\d+\\.\\d s\\)`));
+        assert.equal(fake.polls, 3);
+        assert.ok(fake.requests.some((r) => r.path === `/repos/${OWNER}/${REPO}/git/commits/${SNAPSHOT_COMMIT}`));
+        assert.ok(!fake.writes().some((r) => r.path.includes("/git/")), "no git ref is written on GitHub");
+        const create = fake.writes().find((r) => r.path === `/repos/${OWNER}/${REPO}/releases`);
+        assert.deepEqual(create.json, { tag_name: TAG, name: `Release ${TAG}`, body: "### Minor Changes\n\n- Maps load faster.\n", prerelease: false, draft: true });
+        assert.equal(fake.releases[0].draft, false);
+        assert.deepEqual(out.outputs, { "release-url": `${SITE}/releases/tag/${TAG}`, "release-id": "500" });
+    });
+}
+
+test("snapshot mode also accepts a tag the push mirror delivered at the forge commit", async () => {
+    const c = checkout();
+    const fake = await github({ ref: { sha: c.commit }, trees: { [c.commit]: c.tree } });
+    const out = await run(c.dir, fake, snapshotMode);
+    assert.equal(out.status, 0, out.stderr);
+    assert.equal(fake.releases[0].draft, false);
+});
+
+test("snapshot mode refuses a tag whose commit has another tree, naming both trees and the wait, before anything is written", async () => {
+    const c = checkout();
+    const other = "6".repeat(40);
+    const fake = await github({ ref: { sha: SNAPSHOT_COMMIT, after: 1 }, trees: { [SNAPSHOT_COMMIT]: other } });
+    const out = await run(c.dir, fake, snapshotMode);
+    assert.equal(out.status, 1);
+    assert.match(
+        out.stderr,
+        new RegExp(
+            `^${tagAddress}: error: ${TAG} names commit ${SNAPSHOT_COMMIT} on GitHub with tree ${other}, ` +
+                `but the forge tag ${TAG} has tree ${c.tree} \\(checked after \\d+\\.\\d s\\)\\. GitHub holds other content under this tag`,
+            "m",
+        ),
+    );
+    assert.equal(fake.polls, 2, "a wrong tree fails at once instead of polling on");
+    assert.deepEqual(fake.writes(), []);
+    assert.ok(!fake.requests.some((r) => r.path.includes("/releases")));
+});
+
+test("snapshot mode times out when the snapshot job never pushes the tag", async () => {
+    const c = checkout();
+    const fake = await github({ ref: { sha: SNAPSHOT_COMMIT, after: 1e9 }, trees: { [SNAPSHOT_COMMIT]: c.tree } });
+    const out = await run(c.dir, fake, { ...snapshotMode, RELEASE_WAIT_SECONDS: "0.2", RELEASE_POLL_SECONDS: "0.05" });
+    assert.equal(out.status, 1);
+    assert.match(
+        out.stderr,
+        new RegExp(
+            `^${tagAddress}: error: the snapshot job has not pushed ${TAG} to GitHub after 0\\.2 s \\(waited \\d+\\.\\d s\\); ` +
+                `the forge tag's tree is ${c.tree}\\. Re-run once the GitHub snapshot run for ${TAG} has finished`,
+            "m",
+        ),
+    );
+    assert.ok(fake.polls >= 2);
+    assert.ok(!fake.requests.some((r) => r.path.includes("/git/commits/")));
+    assert.deepEqual(fake.writes(), []);
+});
+
+test("mirrored mode is unchanged: it compares commits and never reads a tree", async () => {
+    const c = checkout();
+    const snapshot = await github({ ref: { sha: SNAPSHOT_COMMIT }, trees: { [SNAPSHOT_COMMIT]: c.tree } });
+    const refused = await run(c.dir, snapshot);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, new RegExp(`^${tagAddress}: error: names commit ${SNAPSHOT_COMMIT} on GitHub, but ${TAG} is ${c.commit} here`, "m"));
+    assert.ok(!snapshot.requests.some((r) => r.path.includes("/git/commits/")));
+    assert.deepEqual(snapshot.writes(), []);
+
+    const mirrored = await github({ ref: { sha: c.commit }, trees: { [c.commit]: c.tree } });
+    const out = await run(c.dir, mirrored, { RELEASE_TARGET_MODE: "" });
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /on GitHub at .* \(poll 1\)\./);
+    assert.ok(!mirrored.requests.some((r) => r.path.includes("/git/commits/")));
 });
 
 test("the script runs when reached through a symlinked directory", () => {

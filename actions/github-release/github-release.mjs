@@ -5,11 +5,14 @@
  */
 
 /**
- * Publish the GitHub Release for a mirrored or explicit public target tag.
+ * Publish the GitHub Release for a mirrored, snapshot or explicit public
+ * target tag.
  *
- * Mirrored mode waits for GitHub's tag to name the local commit. Artifact
- * mode verifies an explicit commit already on GitHub and creates a missing
- * tag there without transferring source history. Both make a draft, upload
+ * Mirrored mode waits for GitHub's tag to name the local commit. Snapshot mode
+ * waits for GitHub's tag to name a commit with the local tag's tree, which is
+ * what `actions/github-snapshot` pushes. Artifact mode verifies an explicit
+ * commit already on GitHub and creates a missing tag there without
+ * transferring source history. All three make a draft, upload
  * and check every asset, and publish it with `prerelease` and `make_latest` stated
  * explicitly. A draft is invisible to `releases/latest`, so no installed copy
  * can fetch a release whose assets are still uploading. A published release
@@ -287,35 +290,46 @@ function client({ apiUrl, uploadsUrl, token }) {
     return api;
 }
 
-/** The commit a local tag names. */
-function localCommit(tag) {
-    const result = spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`], { encoding: "utf8" });
+/** The commit or tree a local tag names. */
+function localObject(tag, kind) {
+    const result = spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{${kind}}`], { encoding: "utf8" });
     if (result.status !== 0) {
-        throw new Finding("tag", `${tag} is not a tag in this checkout, so there is no commit to expect on GitHub`);
+        throw new Finding("tag", `${tag} is not a tag in this checkout, so there is no ${kind} to expect on GitHub`);
     }
     return result.stdout.trim();
+}
+
+/**
+ * The commit a GitHub tag ref names. The ref must be exactly the requested
+ * tag, and an annotated tag is followed to its commit.
+ */
+async function peeledCommit(api, { owner, repo }, tag, res) {
+    const address = `repos/${owner}/${repo}/git/ref/tags/${tag}`;
+    if (res.body?.ref !== `refs/tags/${tag}`) {
+        throw new Finding(address, "does not identify the exact requested tag");
+    }
+    let object = res.body?.object;
+    for (let depth = 0; object?.type === "tag" && depth < 8; depth++) {
+        object = (await api("GET", `/repos/${owner}/${repo}/git/tags/${object.sha}`)).body?.object;
+    }
+    if (object?.type !== "commit") {
+        throw new Finding(address, `names a ${object?.type ?? "missing"} object, not a commit`);
+    }
+    return object;
 }
 
 /**
  * Wait until GitHub has the tag, then require that it names `expected`. An
  * annotated tag is followed to its commit.
  */
-async function awaitTag(api, { owner, repo }, tag, expected, { waitSeconds, pollSeconds, targetMode }) {
+async function awaitTag(api, target, tag, expected, { waitSeconds, pollSeconds, targetMode }) {
+    const { owner, repo } = target;
     const address = `repos/${owner}/${repo}/git/ref/tags/${tag}`;
     const deadline = Date.now() + waitSeconds * 1000;
     for (let attempt = 1; ; attempt++) {
         const res = await api("GET", `/repos/${owner}/${repo}/git/ref/tags/${segments(tag)}`, { accept: [404] });
         if (res.status === 200) {
-            if (res.body?.ref !== `refs/tags/${tag}`) {
-                throw new Finding(address, "does not identify the exact requested tag");
-            }
-            let object = res.body?.object;
-            for (let depth = 0; object?.type === "tag" && depth < 8; depth++) {
-                object = (await api("GET", `/repos/${owner}/${repo}/git/tags/${object.sha}`)).body?.object;
-            }
-            if (object?.type !== "commit") {
-                throw new Finding(address, `names a ${object?.type ?? "missing"} object, not a commit`);
-            }
+            const object = await peeledCommit(api, target, tag, res);
             if (object.sha !== expected) {
                 throw new Finding(
                     address,
@@ -334,6 +348,52 @@ async function awaitTag(api, { owner, repo }, tag, expected, { waitSeconds, poll
                 targetMode === "artifact"
                     ? `the public target tag ${tag} is absent after ${waitSeconds} s; re-run to verify or create it`
                     : `the push mirror has not delivered ${tag} to GitHub after ${waitSeconds} s; re-run once it has`,
+            );
+        }
+        await sleep(pollSeconds);
+    }
+}
+
+/**
+ * Wait until GitHub has the tag, then require that the commit it names has
+ * `expectedTree`, the tree of the local tag. A snapshot commit is built from
+ * that tree, so the tree id is the same on both sides while the commit ids
+ * differ. A tag the push mirror delivered names the local commit itself and
+ * passes too. The snapshot job never moves a tag it has pushed, so a wrong
+ * tree fails at once instead of waiting out the deadline.
+ */
+async function awaitSnapshotTag(api, target, tag, expectedTree, { waitSeconds, pollSeconds }) {
+    const { owner, repo } = target;
+    const address = `repos/${owner}/${repo}/git/ref/tags/${tag}`;
+    const started = Date.now();
+    const deadline = started + waitSeconds * 1000;
+    const waited = () => ((Date.now() - started) / 1000).toFixed(1);
+    for (let attempt = 1; ; attempt++) {
+        const res = await api("GET", `/repos/${owner}/${repo}/git/ref/tags/${segments(tag)}`, { accept: [404] });
+        if (res.status === 200) {
+            const commit = (await peeledCommit(api, target, tag, res)).sha;
+            const tree = (await api("GET", `/repos/${owner}/${repo}/git/commits/${commit}`)).body?.tree?.sha;
+            if (!/^[0-9a-f]{40,64}$/.test(tree ?? "")) {
+                throw new Finding(address, `names commit ${commit}, but GitHub reports no tree for that commit`);
+            }
+            if (tree !== expectedTree) {
+                throw new Finding(
+                    address,
+                    `${tag} names commit ${commit} on GitHub with tree ${tree}, but the forge tag ${tag} has tree ${expectedTree} ` +
+                        `(checked after ${waited()} s). GitHub holds other content under this tag; no release is attached to it`,
+                );
+            }
+            console.log(
+                `github-release: ${tag} is on GitHub at ${commit.slice(0, 7)} with the forge tag's tree ${tree.slice(0, 7)} ` +
+                    `(poll ${attempt}, ${waited()} s).`,
+            );
+            return;
+        }
+        if (Date.now() + pollSeconds * 1000 > deadline) {
+            throw new Finding(
+                address,
+                `the snapshot job has not pushed ${tag} to GitHub after ${waitSeconds} s (waited ${waited()} s); ` +
+                    `the forge tag's tree is ${expectedTree}. Re-run once the GitHub snapshot run for ${tag} has finished`,
             );
         }
         await sleep(pollSeconds);
@@ -460,14 +520,17 @@ function settings(env) {
     }
     const targetMode = env.RELEASE_TARGET_MODE || "mirrored";
     const publicTargetSha = env.RELEASE_PUBLIC_TARGET_SHA ?? "";
-    if (!["mirrored", "artifact"].includes(targetMode)) {
-        throw new Finding("target-mode", 'must be "mirrored" or "artifact"');
+    if (!["mirrored", "snapshot", "artifact"].includes(targetMode)) {
+        throw new Finding("target-mode", 'must be "mirrored", "snapshot" or "artifact"');
     }
     if (targetMode === "artifact" && !/^[0-9a-f]{40}$/i.test(publicTargetSha)) {
         throw new Finding("public-target-sha", "artifact mode requires a full 40-character commit SHA already present in the GitHub repository");
     }
-    if (targetMode === "mirrored" && publicTargetSha !== "") {
-        throw new Finding("public-target-sha", "requires target-mode: artifact; mirrored mode uses the local tag's commit");
+    if (targetMode !== "artifact" && publicTargetSha !== "") {
+        throw new Finding(
+            "public-target-sha",
+            `requires target-mode: artifact; ${targetMode} mode uses the local tag's ${targetMode === "snapshot" ? "tree" : "commit"}`,
+        );
     }
     const prerelease = bool("prerelease", env.RELEASE_PRERELEASE);
     const makeLatest = bool("make-latest", env.RELEASE_MAKE_LATEST);
@@ -526,9 +589,11 @@ export async function main(env = process.env) {
     );
 
     const api = client(s);
-    const expected = localCommit(s.tag);
+    const expected = localObject(s.tag, s.targetMode === "snapshot" ? "tree" : "commit");
     if (s.targetMode === "artifact") {
         await artifactTag(api, target, s.tag, s.publicTargetSha, s);
+    } else if (s.targetMode === "snapshot") {
+        await awaitSnapshotTag(api, target, s.tag, expected, s);
     } else {
         await awaitTag(api, target, s.tag, expected, s);
     }
