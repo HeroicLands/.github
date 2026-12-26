@@ -641,6 +641,7 @@ workflows or actions. The shared actions are referenced in the bare form,
 | `release-npm-package.yml` | `release` | `github.server_url != 'https://github.com' && vars.HL_RELEASE_ENABLED == 'true'` | `RELEASE_BOT_TOKEN` |
 | `stamp-release-milestones.yml` | `stamp` | `github.server_url != 'https://github.com'` | `RELEASE_BOT_TOKEN` |
 | `nightly-checks.yml` | `checks` | `github.server_url != 'https://github.com'` | optional `RELEASE_BOT_TOKEN`, optional `PACKAGE_BUILD_GITHUB_API_TOKEN` |
+| `nightly-preview.yml` | `build`, `publish` | `github.server_url != 'https://github.com' && vars.HL_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'` | `PREVIEW_SSH_PRIVATE_KEY`, optional `RELEASE_BOT_TOKEN`, optional `PACKAGE_BUILD_GITHUB_API_TOKEN` |
 | `github-snapshot.yml` | `snapshot` | `github.server_url != 'https://github.com'` | `GH_PUSH_TOKEN`, `RELEASE_BOT_TOKEN` |
 | `github-issue-sync.yml` | `sync` | `github.server_url != 'https://github.com'` | `RELEASE_BOT_TOKEN`, `GH_ISSUES_BOT_TOKEN`, optional `PACKAGE_BUILD_GITHUB_API_TOKEN` |
 
@@ -652,7 +653,8 @@ passed by name; `secrets: inherit` is never used.
 
 Every job runs on `ubuntu-latest`, a host-mode runner that already carries Node,
 `yq`, `jq` and `curl`, apart from the Foundry release's `book` job and the
-nightly `checks` job, which run on the runner their caller names, and the
+nightly `checks` job, which run on the runner their caller names, the nightly
+preview's `build` job, which runs on `nightly`, and the
 GitHub issue sync's `sync` job, which runs on `light`. Nothing is installed into a system path.
 The Foundry release's gate sits on its `decide` job; `book` and `release`
 depend on it. The job token never starts other workflows, so every push and
@@ -847,6 +849,16 @@ resolved findings. A pull request with the `ci/slow` label runs the same
 checks and reports in its job summary alone.
 [Nightly checks](docs/nightly-checks.md) shows the caller, the schedule, the
 inputs, the issue format and the report checks.
+
+### Nightly site previews
+
+`nightly-preview.yml` builds a package's site from `main` on the `nightly`
+runner label and publishes it to the internal preview host at
+`https://www.internal.heroiclands.org/<package>/`. A package repository calls it
+on a nightly schedule and by hand. A failed build files an issue through
+`actions/nightly-report` and publishes nothing.
+[Nightly site previews](docs/nightly-preview.md) shows the caller and the
+schedule.
 
 ### GitHub snapshots
 

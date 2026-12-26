@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Nightly site preview
+
+# Build a package's site from `main` once a night and publish it to the internal
+# preview host at `https://www.internal.heroiclands.org/<package>/`.
+#
+# Called as `HeroicLands/.github/.gitea/workflows/nightly-preview.yml@<ref>`
+# from a scheduled workflow in the package repository; `docs/nightly-preview.md`
+# shows the caller. The build runs on the `nightly` runner label as one check
+# of `actions/nightly-checks`, so `actions/nightly-report` files an issue when
+# it fails and closes it when a night passes. The publish job runs only after a
+# successful build, so a failed night leaves the last good tree in place.
+#
+# The publisher is the trusted helper in `actions/internal-site-deploy`, checked
+# out at the commit this file pins; `deploy-internal-site.yml` and
+# `publish-package-cdn.yml` pin the same commit.
+
+on:
+    workflow_call:
+        inputs:
+            package:
+                description: >-
+                    The package prefix, the `contentPackage` of the caller's
+                    `package-build.config.yaml`, such as `thalorna`.
+                required: true
+                type: string
+        secrets:
+            PREVIEW_SSH_PRIVATE_KEY:
+                description: >-
+                    The key of the `preview-publish` account on atlas. Only the
+                    publish step receives it.
+                required: true
+            RELEASE_BOT_TOKEN:
+                description: >-
+                    The release bot's forge token, with `write:issue`. Only the
+                    report step receives it.
+                required: false
+            PACKAGE_BUILD_GITHUB_API_TOKEN:
+                description: >-
+                    Optional: a read-only GitHub token that raises package-build's
+                    GitHub API rate limit during the build.
+                required: false
+
+jobs:
+    build:
+        name: Build the site
+        if: >-
+            ${{ github.server_url != 'https://github.com' && vars.HL_DEPLOY_ENABLED == 'true'
+            && github.ref == 'refs/heads/main' }}
+        runs-on: nightly
+        timeout-minutes: 240
+        permissions:
+            contents: read
+        env:
+            NODE_OPTIONS: --max-old-space-size=6144
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+
+            - name: Setup Node
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version: ${{ vars.CI_NODE_VERSION || '24' }}
+
+            # Builds with the package-build the lockfile pins. Exits 0 whatever
+            # the build did, so the report always follows.
+            - name: Run the nightly checks
+              id: run
+              uses: HeroicLands/.github/actions/nightly-checks@main
+              with:
+                  setup: npm ci
+                  retry: 0
+                  api-token: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
+                  checks: >-
+                      [{"name": "Site preview build", "timeout-minutes": 180,
+                      "command": "npm run build:deps && node_modules/.bin/package-build site build --root internal.heroiclands.org"}]
+
+            - name: Report the nightly checks
+              if: ${{ !cancelled() }}
+              uses: HeroicLands/.github/actions/nightly-report@main
+              with:
+                  token: ${{ secrets.RELEASE_BOT_TOKEN }}
+                  results: ${{ steps.run.outputs.results }}
+
+            - name: Save pages
+              if: ${{ steps.run.outputs.failed == 'false' }}
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: nightly-preview-site
+                  path: build/site/
+                  include-hidden-files: true
+                  if-no-files-found: error
+                  retention-days: 1
+
+            # A missing result counts as a failure: the run step ended early.
+            - name: Fail when the build failed
+              if: ${{ !cancelled() }}
+              env:
+                  FAILED: ${{ steps.run.outputs.failed }}
+              run: |
+                  if [ "$FAILED" != false ]; then
+                      echo "::error title=nightly preview::The site build failed or did not run."
+                      exit 1
+                  fi
+
+    publish:
+        name: Publish the preview
+        needs: build
+        # The same host runner and concurrency group as deploy-internal-site.yml,
+        # so both publishers share one sender lock.
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        permissions:
+            contents: read
+        concurrency:
+            group: internal-site-${{ inputs.package }}
+            cancel-in-progress: false
+        env:
+            PUBLICATION_PACKAGE: ${{ inputs.package }}
+            SOURCE_SHA: ${{ github.sha }}
+            SOURCE_REPOSITORY: ${{ github.repository }}
+        steps:
+            - name: Checkout trusted deployment tools
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  repository: HeroicLands/.github
+                  github-server-url: https://git.pupluppy.org
+                  # Advance with the pins in deploy-internal-site.yml and publish-package-cdn.yml.
+                  ref: baab76f810bae74661a51d8cf45bc0b3d45caaf6
+                  path: trusted-deploy
+                  persist-credentials: false
+
+            - name: Setup Node
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version: ${{ vars.CI_NODE_VERSION || '24' }}
+
+            - name: Download pages
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+              with:
+                  name: nightly-preview-site
+                  path: publication/site
+
+            - name: Inventory and validate pages before deployment credentials
+              run: node trusted-deploy/actions/internal-site-deploy/publish.mjs manifest publication
+
+            # Accepts only a commit on `main` no older than the published tree,
+            # transfers `www/<package>/` and reads the receipt back over HTTPS.
+            - name: Publish pages
+              env:
+                  PREVIEW_SSH_PRIVATE_KEY: ${{ secrets.PREVIEW_SSH_PRIVATE_KEY }}
+                  GITEA_TOKEN: ${{ github.token }}
+              run: node trusted-deploy/actions/internal-site-deploy/publish.mjs publish publication

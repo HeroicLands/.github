@@ -8,8 +8,8 @@ const load = (forge, file) =>
     parse(readFileSync(new URL(`../${forge}/workflows/${file}`, import.meta.url), "utf8"));
 const GITEA = ".gitea";
 
-test("internal page and CDN adapters checkout the same immutable trusted helper from Gitea", () => {
-    const pins = ["deploy-internal-site.yml", "publish-package-cdn.yml"].map((file) => {
+test("internal page, CDN and nightly preview adapters checkout the same immutable trusted helper from Gitea", () => {
+    const pins = ["deploy-internal-site.yml", "publish-package-cdn.yml", "nightly-preview.yml"].map((file) => {
         const workflow = load(GITEA, file);
         const trusted = Object.values(workflow.jobs)
             .flatMap((job) => job.steps ?? [])
@@ -27,5 +27,5 @@ test("internal page and CDN adapters checkout the same immutable trusted helper 
         assert.equal(step.with["persist-credentials"], false);
         return step.with.ref;
     });
-    assert.equal(pins[0], pins[1], "page and CDN helpers must advance together");
+    assert.equal(new Set(pins).size, 1, "page, CDN and preview helpers must advance together");
 });
