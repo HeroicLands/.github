@@ -113,7 +113,7 @@ test("the build check builds with the pinned package-build at the internal root"
     assert.equal(check.kind, "gate");
     assert.equal(
         check.command,
-        "npm run build:deps && node_modules/.bin/package-build site build --root internal.heroiclands.org",
+        "npm run build:deps && node_modules/.bin/package-build site build --root preview.pupluppy.internal",
     );
 });
 

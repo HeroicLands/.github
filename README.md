@@ -854,7 +854,7 @@ inputs, the issue format and the report checks.
 
 `nightly-preview.yml` builds a package's site from `main` on the `nightly`
 runner label and publishes it to the internal preview host at
-`https://www.internal.heroiclands.org/<package>/`. A package repository calls it
+`https://www.preview.pupluppy.internal/<package>/`. A package repository calls it
 on a nightly schedule and by hand. A failed build files an issue through
 `actions/nightly-report` and publishes nothing.
 [Nightly site previews](docs/nightly-preview.md) shows the caller and the

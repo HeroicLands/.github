@@ -2,7 +2,7 @@
 name: Nightly site preview
 
 # Build a package's site from `main` once a night and publish it to the internal
-# preview host at `https://www.internal.heroiclands.org/<package>/`.
+# preview host at `https://www.preview.pupluppy.internal/<package>/`.
 #
 # Called as `HeroicLands/.github/.gitea/workflows/nightly-preview.yml@<ref>`
 # from a scheduled workflow in the package repository; `docs/nightly-preview.md`
@@ -76,7 +76,7 @@ jobs:
                   api-token: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
                   checks: >-
                       [{"name": "Site preview build", "timeout-minutes": 180,
-                      "command": "npm run build:deps && node_modules/.bin/package-build site build --root internal.heroiclands.org"}]
+                      "command": "npm run build:deps && node_modules/.bin/package-build site build --root preview.pupluppy.internal"}]
 
             - name: Report the nightly checks
               if: ${{ !cancelled() }}

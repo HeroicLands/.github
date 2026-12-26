@@ -2,7 +2,7 @@
 
 The shared workflow `.gitea/workflows/nightly-preview.yml` builds a package's
 site from `main` and publishes it to the internal preview host at
-`https://www.internal.heroiclands.org/<package>/`. The preview host answers only
+`https://www.preview.pupluppy.internal/<package>/`. The preview host answers only
 on the LAN and the VPN. A package repository calls the workflow once a night on
 a schedule, and by hand from its Actions page.
 
@@ -61,7 +61,7 @@ A job that starts while another nightly job runs waits for it in the queue.
 
 The `build` job runs on the `nightly` label. It checks out `main`, runs
 `npm ci`, then `npm run build:deps` and
-`package-build site build --root internal.heroiclands.org` with the
+`package-build site build --root preview.pupluppy.internal` with the
 package-build the lockfile pins. The build runs as the one check of
 `actions/nightly-checks`. When it fails, `actions/nightly-report` files the
 issue `Nightly check failed: <repository>: Site preview build`, comments on it
