@@ -21,7 +21,12 @@ import {
     runQuiet,
     runWithLock,
     sendPublication,
+    PREVIEW_ASSETS_ORIGIN,
+    PREVIEW_SITE_ORIGIN,
+    previewRootCertificate,
+    trustPreviewRoot,
 } from "../actions/internal-site-deploy/publish.mjs";
+import tls from "node:tls";
 
 const sourceSha = "a".repeat(40);
 async function fixture(t) {
@@ -289,6 +294,29 @@ test("receipt response rejects invalid context and accepts the completion schema
             fetchImpl: async () => new Response("error", { status: 500 }),
         }),
     );
+});
+
+test("the manifest names the preview origins that the site build root forms", async (t) => {
+    const { manifest } = await fixture(t);
+    assert.equal(PREVIEW_SITE_ORIGIN, "https://www.preview.pupluppy.internal");
+    assert.equal(PREVIEW_ASSETS_ORIGIN, "https://cdn.preview.pupluppy.internal");
+    assert.equal(manifest.baseUrl, "https://www.preview.pupluppy.internal/thalorna/");
+    assert.equal(manifest.assetsOrigin, "https://cdn.preview.pupluppy.internal");
+    assert.equal(contextFor({ package: "thalorna", sourceSha }).baseUrl, manifest.baseUrl);
+});
+
+test("the pinned preview root is checked and joins the default trust store once", async (t) => {
+    const pem = previewRootCertificate();
+    assert.match(pem, /^-----BEGIN CERTIFICATE-----\n/);
+    const other = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "preview-root-")), "other.crt");
+    t.after(() => fs.rm(path.dirname(other), { recursive: true, force: true }));
+    await fs.writeFile(other, "# not a certificate\n");
+    assert.throws(() => previewRootCertificate(other), /pinned fingerprint/);
+    trustPreviewRoot();
+    const once = tls.getCACertificates("default");
+    assert.ok(once.some((certificate) => certificate.trim() === pem.trim()));
+    trustPreviewRoot();
+    assert.equal(tls.getCACertificates("default").length, once.length);
 });
 
 test("manual CDN workflow selects destinations without automatic triggers or required R2 secrets", async () => {

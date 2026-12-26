@@ -14,8 +14,12 @@ Fetch the package's declared dependencies separately, then build with the
 explicit internal root:
 
 ```bash
-package-build site build --root internal.heroiclands.org
+package-build site build --root preview.pupluppy.internal
 ```
+
+The root forms both origins the publisher accepts: pages and links use
+`https://www.preview.pupluppy.internal`, and assets use
+`https://cdn.preview.pupluppy.internal`.
 
 The build job needs no deployment credentials. It does not upload CDN assets.
 Stage the generated tree as `publication/site/`, preserving the package prefix:
@@ -104,8 +108,8 @@ transfer process group before cleanup.
 - `schemaVersion: 1`
 - `package` and `sourceSha`, matching the trusted workflow inputs
 - `builtAt`, an ISO timestamp including milliseconds and `Z`
-- `baseUrl: https://www.internal.heroiclands.org/<package>/`
-- `assetsOrigin: https://cdn.internal.heroiclands.org`
+- `baseUrl: https://www.preview.pupluppy.internal/<package>/`
+- `assetsOrigin: https://cdn.preview.pupluppy.internal`
 - `pageCount`, the actual package `index.html` count within the declared bounds
 - `files`, an array of `{ key, bytes, sha256 }` for every payload file
 
@@ -120,12 +124,19 @@ are refused. The homepage must contain a nonempty `main`; the package's
 HTML rewriting belong in this artifact.
 
 The completion receipt is served at
-`https://www.internal.heroiclands.org/<package>/.preview-publication.json`.
+`https://www.preview.pupluppy.internal/<package>/.preview-publication.json`.
 It contains schema version, package, source SHA, build/publish timestamps, base
 URL, assets origin and page count. No asset-closure manifest is required. A
 missing receipt allows a first publication attempt, but its completion receipt
 must become readable over HTTPS before that attempt succeeds. An invalid or
-unreadable receipt fails closed. Deploy jobs expose no additional workflow
+unreadable receipt fails closed.
+
+The preview certificate chains to the Pupluppy Home Root CA 2026, a private
+root. The helper carries that root as `pupluppy-root.crt` and checks it against
+its pinned SHA-256 fingerprint. Before it reads the receipt, it adds the root to
+the process's default trust store beside the public roots, so the runner needs
+no system change. This uses `tls.setDefaultCACertificates`, which needs Node
+24.5 or later. Deploy jobs expose no additional workflow
 outputs.
 
 ## Manual CDN publication

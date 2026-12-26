@@ -16,7 +16,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
+import { readFileSync } from "node:fs";
+import tls from "node:tls";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isEntryPoint } from "../lib/entry.mjs";
 
@@ -24,6 +26,36 @@ export const RECEIPT = ".preview-publication.json";
 export const DESTINATION = "preview-publish@192.168.40.15";
 const SHA = /^[a-f0-9]{40}$/;
 const HASH = /^[a-f0-9]{64}$/;
+// The preview site and CDN origins; `package-build site build --root preview.pupluppy.internal` forms both.
+export const PREVIEW_SITE_ORIGIN = "https://www.preview.pupluppy.internal";
+export const PREVIEW_ASSETS_ORIGIN = "https://cdn.preview.pupluppy.internal";
+// The private root that signs the preview certificates, pinned by its SHA-256 fingerprint.
+export const PREVIEW_ROOT_FINGERPRINT =
+    "DC:C8:C8:A4:DA:42:2C:E8:86:A5:3E:A9:9C:A8:94:78:47:6E:F2:D7:97:0B:4B:A2:97:FA:46:5C:A4:0C:30:01";
+const PREVIEW_ROOT_FILE = fileURLToPath(new URL("pupluppy-root.crt", import.meta.url));
+
+/** The pinned preview root as one PEM block; throws when the file does not match the pin. */
+export function previewRootCertificate(file = PREVIEW_ROOT_FILE) {
+    const pem = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----\n?/.exec(
+        readFileSync(file, "utf8"),
+    )?.[0];
+    if (!pem || new X509Certificate(pem).fingerprint256 !== PREVIEW_ROOT_FINGERPRINT)
+        throw new Error("preview root certificate does not match its pinned fingerprint");
+    return pem;
+}
+
+/**
+ * Add the preview root to this process's default trust store, beside the
+ * public roots, so the built-in fetch verifies the preview origins.
+ */
+export function trustPreviewRoot() {
+    if (typeof tls.setDefaultCACertificates !== "function")
+        throw new Error("trusting the preview root needs Node 24.5 or later");
+    const pem = previewRootCertificate().trim();
+    const current = tls.getCACertificates("default");
+    if (!current.some((certificate) => certificate.trim() === pem))
+        tls.setDefaultCACertificates([...current, pem]);
+}
 const timestamp = (value) =>
     typeof value === "string" &&
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) &&
@@ -297,7 +329,7 @@ export function contextFor({ package: pkg, sourceSha, mode }) {
         package: pkg,
         sourceSha,
         mode: "main",
-        baseUrl: `https://www.internal.heroiclands.org/${pkg}/`,
+        baseUrl: `${PREVIEW_SITE_ORIGIN}/${pkg}/`,
     };
 }
 function payloadKey(key, pkg) {
@@ -325,7 +357,7 @@ export async function createManifest(root, context) {
         sourceSha,
         builtAt: context.builtAt ?? new Date().toISOString(),
         baseUrl: trusted.baseUrl,
-        assetsOrigin: "https://cdn.internal.heroiclands.org",
+        assetsOrigin: PREVIEW_ASSETS_ORIGIN,
         pageCount: files.filter(
             (file) => file.key.startsWith(`site/${pkg}/`) && /(^|\/)index.html$/.test(file.key),
         ).length,
@@ -352,7 +384,7 @@ export async function validateArtifact(root, context) {
         manifest.sourceSha !== sourceSha ||
         !timestamp(manifest.builtAt) ||
         manifest.baseUrl !== trusted.baseUrl ||
-        manifest.assetsOrigin !== "https://cdn.internal.heroiclands.org" ||
+        manifest.assetsOrigin !== PREVIEW_ASSETS_ORIGIN ||
         !Number.isSafeInteger(manifest.pageCount) ||
         manifest.pageCount < 0 ||
         !Array.isArray(manifest.files)
@@ -466,6 +498,7 @@ async function boundedJson(response, maxBytes, label) {
     }
 }
 export async function readPublicationReceipt(manifest, { fetchImpl = fetch, signal } = {}) {
+    if (fetchImpl === fetch) trustPreviewRoot();
     let response;
     try {
         response = await fetchImpl(manifest.baseUrl + RECEIPT, {
