@@ -929,7 +929,7 @@ jobs:
             # a package that builds no content index, pictures or Info manuals releases unchanged.
             - name: Create GitHub Release
               if: steps.decide.outputs.release == 'true'
-              uses: HeroicLands/.github/actions/github-release@ee497e9ee62ed234fd83797621ce910bc94bf29d
+              uses: HeroicLands/.github/actions/github-release@797f648381288578bc28ba357bfe47a8368340e4
               with:
                   token: ${{ secrets.GH_RELEASE_TOKEN }}
                   tag: ${{ steps.decide.outputs.tag }}

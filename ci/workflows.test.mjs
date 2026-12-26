@@ -160,7 +160,7 @@ test("release: the script names, the asset guard and the release asset list", ()
         "${{ steps.books.outputs.files }}",
     ]);
     assert.equal(b.get("The assets exist").id, "assets");
-    assert.equal(b.get("Create GitHub Release").uses, "HeroicLands/.github/actions/github-release@ee497e9ee62ed234fd83797621ce910bc94bf29d");
+    assert.equal(b.get("Create GitHub Release").uses, "HeroicLands/.github/actions/github-release@797f648381288578bc28ba357bfe47a8368340e4");
 });
 
 test("release: the caller chooses how the tag reaches GitHub, and mirrored stays the default", () => {
