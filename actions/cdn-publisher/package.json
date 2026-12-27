@@ -4,6 +4,6 @@
     "private": true,
     "description": "Dependency manifest for the manual CDN publisher. Not published — the CDN workflow installs it with install scripts disabled and runs this package-build on a release's website ZIP.",
     "dependencies": {
-        "@heroiclands/package-build": "25.13.26"
+        "@heroiclands/package-build": "25.13.31"
     }
 }
