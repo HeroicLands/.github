@@ -23,10 +23,12 @@ import {
     sendPublication,
     PREVIEW_ASSETS_ORIGIN,
     PREVIEW_SITE_ORIGIN,
+    PREVIEW_ROOT_FINGERPRINT,
     previewRootCertificate,
     trustPreviewRoot,
 } from "../actions/internal-site-deploy/publish.mjs";
 import tls from "node:tls";
+import { X509Certificate } from "node:crypto";
 
 const sourceSha = "a".repeat(40);
 async function fixture(t) {
@@ -308,6 +310,9 @@ test("the manifest names the preview origins that the site build root forms", as
 test("the pinned preview root is checked and joins the default trust store once", async (t) => {
     const pem = previewRootCertificate();
     assert.match(pem, /^-----BEGIN CERTIFICATE-----\n/);
+    const root = new X509Certificate(pem);
+    assert.match(root.subject, /CN=Pupluppy Home Root CA 2026-12$/m);
+    assert.equal(root.fingerprint256, PREVIEW_ROOT_FINGERPRINT);
     const other = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "preview-root-")), "other.crt");
     t.after(() => fs.rm(path.dirname(other), { recursive: true, force: true }));
     await fs.writeFile(other, "# not a certificate\n");

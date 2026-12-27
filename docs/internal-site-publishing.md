@@ -131,8 +131,9 @@ missing receipt allows a first publication attempt, but its completion receipt
 must become readable over HTTPS before that attempt succeeds. An invalid or
 unreadable receipt fails closed.
 
-The preview certificate chains to the Pupluppy Home Root CA 2026, a private
-root. The helper carries that root as `pupluppy-root.crt` and checks it against
+The preview certificate chains to the Pupluppy Home Root CA 2026-12, a private
+root. The publisher connects only to the two preview origins, so it carries no
+other root. The helper carries that root as `pupluppy-root.crt` and checks it against
 its pinned SHA-256 fingerprint. Before it reads the receipt, it adds the root to
 the process's default trust store beside the public roots, so the runner needs
 no system change. This uses `tls.setDefaultCACertificates`, which needs Node

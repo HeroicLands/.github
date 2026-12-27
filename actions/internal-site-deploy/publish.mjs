@@ -31,7 +31,7 @@ export const PREVIEW_SITE_ORIGIN = "https://www.preview.pupluppy.internal";
 export const PREVIEW_ASSETS_ORIGIN = "https://cdn.preview.pupluppy.internal";
 // The private root that signs the preview certificates, pinned by its SHA-256 fingerprint.
 export const PREVIEW_ROOT_FINGERPRINT =
-    "DC:C8:C8:A4:DA:42:2C:E8:86:A5:3E:A9:9C:A8:94:78:47:6E:F2:D7:97:0B:4B:A2:97:FA:46:5C:A4:0C:30:01";
+    "C7:B2:27:D9:EC:03:B4:45:51:D2:90:93:BE:28:1E:B9:57:99:DD:B2:4D:5C:81:CB:D8:B2:C0:B5:2A:A6:F0:CE";
 const PREVIEW_ROOT_FILE = fileURLToPath(new URL("pupluppy-root.crt", import.meta.url));
 
 /** The pinned preview root as one PEM block; throws when the file does not match the pin. */
