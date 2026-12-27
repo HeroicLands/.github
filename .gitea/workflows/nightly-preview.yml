@@ -129,7 +129,7 @@ jobs:
                   repository: HeroicLands/.github
                   github-server-url: https://git.pupluppy.org
                   # Advance with the pins in deploy-internal-site.yml and publish-package-cdn.yml.
-                  ref: baab76f810bae74661a51d8cf45bc0b3d45caaf6
+                  ref: f6b85d557b42c1919141b5a51d59c1de5c829149
                   path: trusted-deploy
                   persist-credentials: false
 
