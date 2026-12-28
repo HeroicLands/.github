@@ -30,6 +30,9 @@ const HASH = /^[a-f0-9]{64}$/;
 // The preview site and CDN origins; `package-build site build --root preview.pupluppy.internal` forms both.
 export const PREVIEW_SITE_ORIGIN = "https://www.preview.pupluppy.internal";
 export const PREVIEW_ASSETS_ORIGIN = "https://cdn.preview.pupluppy.internal";
+// Older names for the same preview trees. A receipt already on the host may name them.
+const LEGACY_SITE_ORIGIN = "https://www.internal.heroiclands.org";
+const LEGACY_ASSETS_ORIGIN = "https://cdn.internal.heroiclands.org";
 // The private root that signs the preview certificates, pinned by its SHA-256 fingerprint.
 export const PREVIEW_ROOT_FINGERPRINT =
     "C7:B2:27:D9:EC:03:B4:45:51:D2:90:93:BE:28:1E:B9:57:99:DD:B2:4D:5C:81:CB:D8:B2:C0:B5:2A:A6:F0:CE";
@@ -569,6 +572,23 @@ async function boundedJson(response, maxBytes, label) {
         throw new Error(`${label} response is invalid or exceeds its size limit`);
     }
 }
+/** True when a published base URL names the expected one, through either host of the preview site. */
+function sameSiteBase(published, expected) {
+    if (published === expected) return true;
+    const prefix = `${PREVIEW_SITE_ORIGIN}/`;
+    return (
+        typeof published === "string" &&
+        expected.startsWith(prefix) &&
+        published === `${LEGACY_SITE_ORIGIN}/${expected.slice(prefix.length)}`
+    );
+}
+/** True when a published assets origin names the expected one, through either host of the preview CDN. */
+function sameAssetsOrigin(published, expected) {
+    return (
+        published === expected ||
+        (expected === PREVIEW_ASSETS_ORIGIN && published === LEGACY_ASSETS_ORIGIN)
+    );
+}
 export async function readPublicationReceipt(manifest, { fetchImpl = fetch, signal } = {}) {
     if (fetchImpl === fetch) trustPreviewRoot();
     let response;
@@ -601,8 +621,8 @@ export async function readPublicationReceipt(manifest, { fetchImpl = fetch, sign
         !SHA.test(receipt.sourceSha) ||
         !timestamp(receipt.builtAt) ||
         !timestamp(receipt.publishedAt) ||
-        receipt.baseUrl !== manifest.baseUrl ||
-        receipt.assetsOrigin !== manifest.assetsOrigin ||
+        !sameSiteBase(receipt.baseUrl, manifest.baseUrl) ||
+        !sameAssetsOrigin(receipt.assetsOrigin, manifest.assetsOrigin) ||
         !Number.isSafeInteger(receipt.pageCount) ||
         receipt.pageCount < 0 ||
         Object.keys(receipt).some(

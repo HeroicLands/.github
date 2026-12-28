@@ -78,8 +78,8 @@ jobs:
               with:
                   repository: HeroicLands/.github
                   github-server-url: https://git.pupluppy.org
-                  # The helper comes from the tag helper-v1. To change it, review the new helper on main, cut helper-v2 on that commit, and move all three workflows to it together. Never move an existing helper tag.
-                  ref: helper-v1
+                  # The helper comes from the tag helper-v2. To change it, review the new helper on main, cut helper-v3 on that commit, and move all three workflows to it together. Never move an existing helper tag.
+                  ref: helper-v2
                   path: trusted-deploy
                   persist-credentials: false
 

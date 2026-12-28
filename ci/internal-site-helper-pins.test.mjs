@@ -33,7 +33,7 @@ test("internal page, CDN and nightly preview adapters checkout the same helper t
     assert.match(
       step.with.ref ?? "",
       /^helper-v[0-9]+$/,
-      `${file} helper ref must be a helper tag such as helper-v1`,
+      `${file} helper ref must be a helper tag such as helper-v2`,
     );
     assert.equal(step.with.repository, "HeroicLands/.github");
     assert.equal(step.with["github-server-url"], "https://git.pupluppy.org");
