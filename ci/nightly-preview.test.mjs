@@ -1,19 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 /**
- * Holds what the nightly-preview workflow promises its callers: one input, the
- * three secrets it takes by name and the step each reaches, its actions pinned
- * by SHA, a build on the `nightly` label behind the deploy gate and `main`, and
- * a publish that waits for a successful build, shares the internal publisher's
- * runner and concurrency group, and validates before it holds a credential. It
- * also holds the caller in `docs/nightly-preview.md` to a schedule inside the
- * nightly window.
+ * Holds what the nightly-preview workflow promises its callers: the package
+ * and the optional CDN set as inputs, the three secrets it takes by name and the
+ * step each reaches, its actions pinned by SHA, a build on the `nightly` label
+ * behind the deploy gate and `main` that builds pages and, with a set, the
+ * website pictures, and a publish that waits for a successful build, shares the
+ * internal publisher's runner and concurrency group, and stages and validates
+ * both trees before it holds a credential. It also holds the caller in
+ * `docs/nightly-preview.md` to a schedule inside the nightly window.
  *
  * Needs `yaml`: `npm ci --prefix ci`.
  */
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 
@@ -32,12 +36,17 @@ const step = (job, name) => {
 };
 const flat = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
 
-test("the workflow is only called, and takes the package as its one input", () => {
+test("the workflow is only called, and takes the package and an optional CDN set", () => {
     assert.deepEqual(Object.keys(workflow.on), ["workflow_call"]);
     const inputs = workflow.on.workflow_call.inputs;
-    assert.deepEqual(Object.keys(inputs), ["package"]);
+    assert.deepEqual(Object.keys(inputs), ["package", "cdn-set", "cdn-set-name"]);
     assert.equal(inputs.package.required, true);
     assert.equal(inputs.package.type, "string");
+    for (const name of ["cdn-set", "cdn-set-name"]) {
+        assert.equal(inputs[name].required, false);
+        assert.equal(inputs[name].default, "");
+        assert.equal(inputs[name].type, "string");
+    }
 });
 
 test("the secrets are three, named, and each reaches only its own step", () => {
@@ -66,7 +75,7 @@ test("the secrets are three, named, and each reaches only its own step", () => {
         "${{ secrets.RELEASE_BOT_TOKEN }}",
     );
     assert.equal(
-        step("publish", "Publish pages").env.PREVIEW_SSH_PRIVATE_KEY,
+        step("publish", "Publish the site").env.PREVIEW_SSH_PRIVATE_KEY,
         "${{ secrets.PREVIEW_SSH_PRIVATE_KEY }}",
     );
 });
@@ -102,33 +111,90 @@ test("the build runs on the nightly label, behind the deploy gate, on main only"
     }
 });
 
-test("the build check builds with the pinned package-build at the internal root", async () => {
+/** Run the "Choose the checks" script with `CDN_SET` and return the checks it chose. */
+function chosenChecks(cdnSet) {
+    const dir = mkdtempSync(path.join(tmpdir(), "nightly-preview-checks-"));
+    try {
+        const output = path.join(dir, "output");
+        const result = spawnSync("bash", ["-e", "-c", step("build", "Choose the checks").run], {
+            env: { PATH: process.env.PATH, CDN_SET: cdnSet, GITHUB_OUTPUT: output },
+            encoding: "utf8",
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const line = readFileSync(output, "utf8").trim();
+        assert.match(line, /^checks=/);
+        return line.slice("checks=".length);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+test("the checks build pages, and with a CDN set the website pictures, with the pinned package-build", async () => {
     const { parseChecks } = await import("../actions/nightly-checks/run-checks.mjs");
     const run = step("build", "Run the nightly checks");
     assert.equal(run.id, "run");
     assert.equal(run.with.setup, "npm ci");
-    const [check, ...rest] = parseChecks(run.with.checks);
-    assert.equal(rest.length, 0);
-    assert.equal(check.name, "Site preview build");
-    assert.equal(check.kind, "gate");
-    assert.equal(
-        check.command,
-        "npm run build:deps && node_modules/.bin/package-build site build --root preview.pupluppy.internal",
+    assert.equal(run.with.checks, "${{ steps.checks.outputs.checks }}");
+    const choose = step("build", "Choose the checks");
+    assert.equal(choose.id, "checks");
+    assert.deepEqual(choose.env, { CDN_SET: "${{ inputs.cdn-set }}" });
+    const site = {
+        name: "Site preview build",
+        kind: "gate",
+        command:
+            "npm run build:deps && node_modules/.bin/package-build site build --root preview.pupluppy.internal",
+    };
+    const pagesOnly = parseChecks(chosenChecks(""));
+    assert.deepEqual(
+        pagesOnly.map(({ name, kind, command }) => ({ name, kind, command })),
+        [site],
     );
+    const both = parseChecks(chosenChecks("alt-art.json"));
+    assert.deepEqual(
+        both.map(({ name, kind, command }) => ({ name, kind, command })),
+        [
+            site,
+            {
+                name: "Website image build",
+                kind: "gate",
+                command:
+                    "npm run build:deps && node_modules/.bin/package-build website-images --out build/website-images",
+            },
+        ],
+    );
+    const minutes = both.reduce((sum, check) => sum + check.timeoutMinutes, 0);
+    assert.ok(minutes < workflow.jobs.build["timeout-minutes"], "the checks fit inside the job");
 });
 
-test("the build reports whatever the check did, and saves pages only when it passed", () => {
+test("the build reports whatever the checks did, and saves pages and pictures only when they passed", () => {
     assert.deepEqual(
         workflow.jobs.build.steps.map((s) => s.name),
         [
             "Checkout",
             "Setup Node",
+            "Choose the checks",
             "Run the nightly checks",
             "Report the nightly checks",
             "Save pages",
+            "Hash the website images",
+            "Save website images",
             "Fail when the build failed",
         ],
     );
+    const passedWithSet = "${{ steps.run.outputs.failed == 'false' && inputs.cdn-set != '' }}";
+    const hash = step("build", "Hash the website images");
+    assert.equal(hash.id, "website");
+    assert.equal(hash.if, passedWithSet);
+    assert.match(hash.run, /zips=\(build\/website-images\/\*\.zip\)/);
+    assert.match(hash.run, /-ne 1[\s\S]*exit 1/);
+    assert.match(hash.run, /sha256sum/);
+    const images = step("build", "Save website images");
+    assert.equal(images.if, passedWithSet);
+    assert.equal(images.with.path, "build/website-images/");
+    assert.equal(images.with["if-no-files-found"], "error");
+    assert.deepEqual(workflow.jobs.build.outputs, {
+        "website-sha256": "${{ steps.website.outputs.sha256 }}",
+    });
     assert.equal(step("build", "Checkout").with["persist-credentials"], false);
     const report = step("build", "Report the nightly checks");
     assert.equal(report.if, "${{ !cancelled() }}");
@@ -142,7 +208,7 @@ test("the build reports whatever the check did, and saves pages only when it pas
     assert.match(verdict.run, /if \[ "\$FAILED" != false \]; then[\s\S]*exit 1/);
 });
 
-test("the publish waits for the build, shares the internal publisher's lock and validates before credentials", () => {
+test("the publish waits for the build, shares the internal publisher's lock and stages and validates before credentials", () => {
     const publish = workflow.jobs.publish;
     assert.equal(publish.needs, "build");
     assert.equal(publish.if, undefined, "the publish runs only after a successful build");
@@ -155,6 +221,7 @@ test("the publish waits for the build, shares the internal publisher's lock and 
         PUBLICATION_PACKAGE: "${{ inputs.package }}",
         SOURCE_SHA: "${{ github.sha }}",
         SOURCE_REPOSITORY: "${{ github.repository }}",
+        CDN_SET: "${{ inputs.cdn-set }}",
     });
     assert.deepEqual(
         publish.steps.map((s) => s.name),
@@ -162,19 +229,35 @@ test("the publish waits for the build, shares the internal publisher's lock and 
             "Checkout trusted deployment tools",
             "Setup Node",
             "Download pages",
-            "Inventory and validate pages before deployment credentials",
-            "Publish pages",
+            "Download website images",
+            "Stage the CDN tree before deployment credentials",
+            "Inventory and validate the site before deployment credentials",
+            "Publish the site",
         ],
+    );
+    const images = step("publish", "Download website images");
+    assert.equal(images.if, "${{ inputs.cdn-set != '' }}");
+    assert.equal(images.with.name, step("build", "Save website images").with.name);
+    assert.equal(images.with.path, "website");
+    const stage = step("publish", "Stage the CDN tree before deployment credentials");
+    assert.equal(stage.if, "${{ inputs.cdn-set != '' }}");
+    assert.deepEqual(stage.env, {
+        WEBSITE_CHECKSUM: "${{ needs.build.outputs.website-sha256 }}",
+        CDN_SET_NAME: "${{ inputs.cdn-set-name }}",
+    });
+    assert.equal(
+        stage.run,
+        "node trusted-deploy/actions/internal-site-deploy/publish.mjs stage-website publication website",
     );
     assert.equal(
         step("publish", "Download pages").with.name,
         step("build", "Save pages").with.name,
     );
     assert.equal(step("publish", "Download pages").with.path, "publication/site");
-    const manifest = step("publish", "Inventory and validate pages before deployment credentials");
+    const manifest = step("publish", "Inventory and validate the site before deployment credentials");
     assert.equal(manifest.env, undefined);
     assert.equal(manifest.run, "node trusted-deploy/actions/internal-site-deploy/publish.mjs manifest publication");
-    const send = step("publish", "Publish pages");
+    const send = step("publish", "Publish the site");
     assert.equal(send.env.GITEA_TOKEN, "${{ github.token }}");
     assert.equal(send.run, "node trusted-deploy/actions/internal-site-deploy/publish.mjs publish publication");
 });

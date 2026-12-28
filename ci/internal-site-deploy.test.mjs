@@ -190,10 +190,20 @@ test("shared adapter consumes artifacts, validates before credentials and retain
     assert.deepEqual(Object.keys(workflow.on), ["workflow_call"]);
     assert.match(workflow.jobs.deploy.if, /refs\/heads\/main/);
     const steps = workflow.jobs.deploy.steps;
+    const stage = steps.findIndex((step) => step.name.startsWith("Stage the CDN tree"));
     const validation = steps.findIndex((step) => step.name.startsWith("Validate artifact"));
-    const publish = steps.findIndex((step) => step.name.startsWith("Publish pages"));
-    assert.ok(validation < publish);
+    const publish = steps.findIndex((step) => step.name.startsWith("Publish the site"));
+    assert.ok(stage >= 0 && stage < validation && validation < publish);
     assert.equal(steps[validation].env, undefined);
+    assert.match(steps[validation].run, /publish\.mjs manifest publication$/);
+    assert.equal(steps[stage].if, "${{ inputs.cdn-set != '' }}");
+    assert.deepEqual(steps[stage].env, {
+        WEBSITE_CHECKSUM: "${{ inputs.website-sha256 }}",
+        CDN_SET_NAME: "${{ inputs.cdn-set-name }}",
+    });
+    assert.equal(workflow.jobs.deploy.env.CDN_SET, "${{ inputs.cdn-set }}");
+    for (const name of ["website-artifact-name", "website-sha256", "cdn-set", "cdn-set-name"])
+        assert.equal(workflow.on.workflow_call.inputs[name].default, "");
     assert.match(steps[publish].env.PREVIEW_SSH_PRIVATE_KEY, /secrets.PREVIEW_SSH_PRIVATE_KEY/);
     assert.ok(steps.some((step) => step.uses?.startsWith("actions/download-artifact@")));
     assert.ok(steps.every((step) => !/npm|package-build|cdn publish/.test(step.run ?? "")));
@@ -324,7 +334,7 @@ test("the pinned preview root is checked and joins the default trust store once"
     assert.equal(tls.getCACertificates("default").length, once.length);
 });
 
-test("manual CDN workflow selects destinations without automatic triggers or required R2 secrets", async () => {
+test("release CDN workflow writes only Cloudflare, without automatic triggers or required R2 secrets", async () => {
     const { parse } = await import("yaml");
     const workflow = parse(
         await fs.readFile(
@@ -333,8 +343,9 @@ test("manual CDN workflow selects destinations without automatic triggers or req
         ),
     );
     assert.deepEqual(Object.keys(workflow.on).sort(), ["workflow_call", "workflow_dispatch"]);
-    assert.equal(workflow.on.workflow_call.inputs.dest.default, "internal");
-    assert.equal(workflow.on.workflow_dispatch.inputs.dest.default, "internal");
+    assert.equal(workflow.on.workflow_call.inputs.dest, undefined);
+    assert.equal(workflow.on.workflow_dispatch.inputs.dest, undefined);
+    assert.ok(!("PREVIEW_SSH_PRIVATE_KEY" in workflow.on.workflow_call.secrets));
     for (const secret of Object.values(workflow.on.workflow_call.secrets))
         assert.equal(secret.required, false);
 });
@@ -380,9 +391,10 @@ test("empty auxiliary files retain their exact declared digest", async (t) => {
 });
 
 test("actual sender deletes nested stale directories using its generated inventory", async (t) => {
-    const { root, manifest } = await fixture(t);
+    const { root, context } = await fixture(t);
     await fs.mkdir(path.join(root, "site/thalorna/images"));
     await fs.writeFile(path.join(root, "site/thalorna/images/current.txt"), "current");
+    const manifest = await createManifest(root, context);
     const destination = path.join(root, "remote/www/thalorna");
     await fs.mkdir(path.join(destination, "images/stale/deep"), {
         recursive: true,

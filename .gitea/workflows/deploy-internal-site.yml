@@ -1,12 +1,42 @@
-# Consume pages built by the caller. No content code or package build runs here.
+# Consume a site built by the caller and replace the package's trees on the
+# internal host: `www/<package>/` always, and `cdn/<package>/` when the caller
+# names a set file and passes the website pictures from the same build. No
+# content code or package build runs here. Both trees are staged and validated
+# before the deployment credential is used, so a failed build deletes nothing.
 name: Deploy a built site internally
 
 on:
     workflow_call:
         inputs:
             artifact-name:
-                description: Artifact from this run containing publication.json and site/.
+                description: Artifact from this run containing site/.
                 required: true
+                type: string
+            website-artifact-name:
+                description: >-
+                    Artifact from this run holding the build's
+                    `<package>-website-<version>.zip` and its `.sha256`.
+                    Required with `cdn-set`.
+                required: false
+                default: ""
+                type: string
+            website-sha256:
+                description: The website ZIP's SHA-256, a build job output. Required with `cdn-set`.
+                required: false
+                default: ""
+                type: string
+            cdn-set:
+                description: >-
+                    The set file the CDN tree carries, such as `alt-art.json`.
+                    Set, the package's CDN tree is replaced with the pictures;
+                    empty, only pages are replaced and the CDN is untouched.
+                required: false
+                default: ""
+                type: string
+            cdn-set-name:
+                description: The display name written into the set file. Required with `cdn-set`.
+                required: false
+                default: ""
                 type: string
             package:
                 description: Package prefix, such as thalorna.
@@ -41,14 +71,15 @@ jobs:
             PUBLICATION_PACKAGE: ${{ inputs.package }}
             SOURCE_SHA: ${{ inputs.source-sha }}
             SOURCE_REPOSITORY: ${{ github.repository }}
+            CDN_SET: ${{ inputs.cdn-set }}
         steps:
             - name: Checkout trusted deployment tools
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
               with:
                   repository: HeroicLands/.github
                   github-server-url: https://git.pupluppy.org
-                  # Commit and review the helper first; advance all three workflow pins together.
-                  ref: f6b85d557b42c1919141b5a51d59c1de5c829149
+                  # The helper comes from the tag helper-v1. To change it, review the new helper on main, cut helper-v2 on that commit, and move all three workflows to it together. Never move an existing helper tag.
+                  ref: helper-v1
                   path: trusted-deploy
                   persist-credentials: false
 
@@ -63,10 +94,24 @@ jobs:
                   name: ${{ inputs.artifact-name }}
                   path: publication
 
-            - name: Validate artifact before deployment credentials
-              run: node trusted-deploy/actions/internal-site-deploy/publish.mjs validate publication
+            - name: Download website images
+              if: ${{ inputs.cdn-set != '' }}
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+              with:
+                  name: ${{ inputs.website-artifact-name }}
+                  path: website
 
-            - name: Publish pages and completion receipt
+            - name: Stage the CDN tree before deployment credentials
+              if: ${{ inputs.cdn-set != '' }}
+              env:
+                  WEBSITE_CHECKSUM: ${{ inputs.website-sha256 }}
+                  CDN_SET_NAME: ${{ inputs.cdn-set-name }}
+              run: node trusted-deploy/actions/internal-site-deploy/publish.mjs stage-website publication website
+
+            - name: Validate artifact before deployment credentials
+              run: node trusted-deploy/actions/internal-site-deploy/publish.mjs manifest publication
+
+            - name: Publish the site and completion receipt
               env:
                   PREVIEW_SSH_PRIVATE_KEY: ${{ secrets.PREVIEW_SSH_PRIVATE_KEY }}
                   GITEA_TOKEN: ${{ github.token }}

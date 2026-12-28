@@ -854,9 +854,11 @@ inputs, the issue format and the report checks.
 
 `nightly-preview.yml` builds a package's site from `main` on the `nightly`
 runner label and publishes it to the internal preview host at
-`https://www.preview.pupluppy.internal/<package>/`. A package repository calls it
-on a nightly schedule and by hand. A failed build files an issue through
-`actions/nightly-report` and publishes nothing.
+`https://www.preview.pupluppy.internal/<package>/`. With `cdn-set`, the same
+build writes the website pictures, and the publish replaces the package's tree
+at `https://cdn.preview.pupluppy.internal/<package>/` too. A package repository
+calls it on a nightly schedule and by hand. A failed build files an issue
+through `actions/nightly-report` and publishes and deletes nothing.
 [Nightly site previews](docs/nightly-preview.md) shows the caller and the
 schedule.
 
@@ -1875,19 +1877,22 @@ node --test actions/version-pr/version-pr.test.mjs actions/github-release/github
 The Dockerfiles for the Gitea Actions runners' job images. See
 [`runners/README.md`](runners/README.md).
 
-## Internal page deployment and manual CDN destinations
+## Internal site deployment and the release CDN
 
 The reusable [internal deployment workflow](.gitea/workflows/deploy-internal-site.yml)
-consumes pages already built by the caller and publishes only their package
-prefix to atlas. Building and manual CDN publication remain separate. Existing
-public release deployment continues through Cloudflare Pages.
+consumes a site the caller built and replaces the package's trees on atlas:
+`www/<package>/` always, and `cdn/<package>/` when the caller names a set file
+and passes the website pictures from the same build. Both trees are staged and
+validated before the deployment credential is used, and no delete reaches
+outside the package's two directories. Public release deployment goes through
+Cloudflare Pages.
 
-The manual [CDN workflow](.gitea/workflows/publish-package-cdn.yml) publishes
-one release's website image ZIP. The operator gives the release `tag` and pastes
-the ZIP's SHA-256 as `checksum`. The ZIP comes from that release on the
-caller's GitHub mirror, the repository with the caller's own full name, and must
-carry the exact name `<contentPackage>-website-<version>.zip`. It accepts `dest: internal` (default) or
-`dest: cloudflare`. Internal writes use the named `PREVIEW_SSH_PRIVATE_KEY`;
-public writes use the existing R2 secrets. See the
+The release [CDN workflow](.gitea/workflows/publish-package-cdn.yml) publishes
+one release's website image ZIP to the public Cloudflare R2 bucket. The
+operator gives the release `tag` and pastes the ZIP's SHA-256 as `checksum`.
+The ZIP comes from that release on the caller's GitHub mirror, the repository
+with the caller's own full name, and must carry the exact name
+`<contentPackage>-website-<version>.zip`. It uses the existing R2 secrets and
+writes nothing internal. See the
 [publishing guide](docs/internal-site-publishing.md) for caller inputs, the
 artifact/receipt format, credential setup and scoped developer checks.

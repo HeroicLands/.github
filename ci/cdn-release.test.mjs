@@ -410,7 +410,7 @@ const cdnEnv = {
     RELEASE_CHECKSUM: CHECKSUM,
 };
 
-test("manual CDN dry run runs the pinned publisher in the release tree with the verified ZIP and no secrets", async (t) => {
+test("release CDN dry run runs the pinned publisher in the release tree with the verified ZIP and no secrets", async (t) => {
     const { release, website } = await workspace(t);
     await downloaded(website);
     const calls = [];
@@ -430,7 +430,7 @@ test("manual CDN dry run runs the pinned publisher in the release tree with the 
         "cdn",
         "publish",
         "--dest",
-        "internal",
+        "cloudflare",
         "--zip",
         path.resolve(website, ZIP_NAME),
         "--set",
@@ -440,9 +440,9 @@ test("manual CDN dry run runs the pinned publisher in the release tree with the 
         "--dry-run",
     ]);
     assert.equal(options.cwd, path.resolve(release));
-    assert.deepEqual(Object.keys(options.env).sort(), ["LANG", "PATH"]);
+    assert.deepEqual(Object.keys(options.env).sort(), ["CDN_ACCESS_KEY_ID", "LANG", "PATH"]);
     await runCdn({
-        env: { ...env, CDN_DEST: "cloudflare", DRY_RUN: "false" },
+        env: { ...env, DRY_RUN: "false" },
         run,
         root: release,
         website,
@@ -467,7 +467,7 @@ test("no credential reaches the publisher when the ZIP or the release tree fails
     await downloaded(tampered.website, { bytes: Buffer.from("other bytes") });
     await assert.rejects(
         runCdn({
-            env: { ...cdnEnv, CDN_DEST: "cloudflare", CDN_ACCESS_KEY_ID: "r2-id" },
+            env: { ...cdnEnv, CDN_ACCESS_KEY_ID: "r2-id" },
             run,
             root: tampered.release,
             website: tampered.website,
@@ -541,17 +541,14 @@ async function websiteFixture(website) {
     });
 }
 
-for (const [dest, host] of [
-    ["internal", "https://cdn.internal.heroiclands.org"],
-    ["cloudflare", "https://cdn.example.org"],
-]) {
-    test(`the pinned publisher dry-runs a verified fixture ZIP to ${dest} with no credentials`, async (t) => {
+{
+    const host = "https://cdn.example.org";
+    test("the pinned publisher dry-runs a verified fixture ZIP to Cloudflare with no credentials", async (t) => {
         const { release, website } = await workspace(t);
         const { sha256 } = await websiteFixture(website);
         const output = [];
         const env = {
             ...cdnEnv,
-            CDN_DEST: dest,
             DRY_RUN: "true",
             RELEASE_CHECKSUM: sha256,
         };
@@ -589,40 +586,6 @@ for (const [dest, host] of [
     });
 }
 
-test("internal CDN alias uses pinned identity and cleans private shim after failure", async (t) => {
-    const { release, website } = await workspace(t);
-    await downloaded(website);
-    let temp;
-    await assert.rejects(
-        runCdn({
-            env: {
-                ...cdnEnv,
-                DRY_RUN: "false",
-                PREVIEW_SSH_PRIVATE_KEY: "fixture-key",
-            },
-            root: release,
-            website,
-            run: async (command, args, options) => {
-                temp = options.env.PATH.split(path.delimiter)[0];
-                assert.equal(options.env.CDN_INTERNAL_DESTINATION, "heroiclands-internal:cdn");
-                assert.equal(options.env.PREVIEW_SSH_PRIVATE_KEY, undefined);
-                assert.equal(options.cwd, path.resolve(release));
-                const config = await fs.readFile(path.join(temp, "ssh_config"), "utf8");
-                assert.match(config, /HostName 192\.168\.40\.15/);
-                assert.match(config, /StrictHostKeyChecking yes/);
-                assert.match(config, /GlobalKnownHostsFile \/dev\/null/);
-                assert.match(
-                    await fs.readFile(path.join(temp, "ssh"), "utf8"),
-                    /exec \/usr\/bin\/ssh -F/,
-                );
-                throw new Error("fixture transfer failed");
-            },
-        }),
-        /fixture transfer failed/,
-    );
-    await assert.rejects(fs.stat(temp), { code: "ENOENT" });
-});
-
 async function cdnWorkflow() {
     const { parse } = await import("yaml");
     return parse(
@@ -633,8 +596,11 @@ async function cdnWorkflow() {
     );
 }
 
-test("the CDN workflow takes a release tag and checksum in both triggers", async () => {
+test("the CDN workflow takes a release tag and checksum in both triggers and no destination", async () => {
     const workflow = await cdnWorkflow();
+    for (const trigger of ["workflow_call", "workflow_dispatch"])
+        assert.equal(workflow.on[trigger].inputs.dest, undefined);
+    assert.equal(workflow.on.workflow_call.secrets.PREVIEW_SSH_PRIVATE_KEY, undefined);
     for (const trigger of ["workflow_call", "workflow_dispatch"]) {
         for (const input of ["tag", "checksum"]) {
             assert.equal(workflow.on[trigger].inputs[input].required, true);
@@ -673,7 +639,6 @@ test("the CDN workflow runs no release code and hands each credential to one ste
             at === fetchStep ? ["secrets.PACKAGE_BUILD_GITHUB_API_TOKEN"]
             : at === publish ?
                 [
-                    "secrets.PREVIEW_SSH_PRIVATE_KEY",
                     "secrets.CDN_ENDPOINT",
                     "secrets.CDN_BUCKET",
                     "secrets.CDN_ACCESS_KEY_ID",

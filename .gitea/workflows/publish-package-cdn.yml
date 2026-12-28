@@ -1,9 +1,16 @@
-name: Publish pictures to the CDN
+name: Publish pictures to the public CDN
 
-# Publish a release's website image ZIP to the CDN and the art the package
-# leaves out as a named asset set, with `package-build cdn publish`. Called as
+# Publish a release's website image ZIP to the public Cloudflare R2 bucket and
+# the art the package leaves out as a named asset set, with `package-build cdn
+# publish --dest cloudflare`. Called as
 # `HeroicLands/.github/.gitea/workflows/publish-package-cdn.yml@main`, or
 # dispatched by hand in a package repository that carries a thin caller.
+#
+# It writes only the public CDN. The internal CDN at
+# `cdn.preview.pupluppy.internal` is part of the site publication: the site
+# build writes the pictures with the pages, and `nightly-preview.yml` or
+# `deploy-internal-site.yml` replaces the package's `www` and `cdn` trees
+# together.
 #
 # It runs only when someone starts it: no build or release runs it. It has no
 # GitHub counterpart; the CDN credentials live on this forge.
@@ -20,11 +27,6 @@ name: Publish pictures to the CDN
 on:
     workflow_call:
         inputs:
-            dest:
-                description: Internal atlas storage or public Cloudflare R2.
-                required: false
-                default: internal
-                type: string
             tag:
                 description: The release tag whose website image ZIP is published, such as `v1.4.2`.
                 required: true
@@ -54,9 +56,6 @@ on:
                 default: ${{ vars.CI_NODE_VERSION || '24' }}
                 type: string
         secrets:
-            PREVIEW_SSH_PRIVATE_KEY:
-                description: Key for the internal forced-rrsync receiver; required for internal writes.
-                required: false
             CDN_ENDPOINT:
                 description: The S3 endpoint of the bucket served at `site.assets`.
                 required: false
@@ -77,12 +76,6 @@ on:
                 required: false
     workflow_dispatch:
         inputs:
-            dest:
-                description: Internal atlas storage or public Cloudflare R2.
-                required: false
-                default: internal
-                type: choice
-                options: [internal, cloudflare]
             tag:
                 description: The release tag whose website image ZIP is published, such as `v1.4.2`.
                 required: true
@@ -115,7 +108,7 @@ permissions:
 
 jobs:
     publish:
-        name: Publish to the CDN
+        name: Publish to the public CDN
         # Gitea only; a GitHub run has no credentials for the bucket.
         if: ${{ github.server_url != 'https://github.com' }}
         runs-on: ubuntu-latest
@@ -163,8 +156,8 @@ jobs:
               with:
                   repository: HeroicLands/.github
                   github-server-url: https://git.pupluppy.org
-                  # Commit and review the helper first; advance all three workflow pins together.
-                  ref: f6b85d557b42c1919141b5a51d59c1de5c829149
+                  # The helper comes from the tag helper-v1. To change it, review the new helper on main, cut helper-v2 on that commit, and move all three workflows to it together. Never move an existing helper tag.
+                  ref: helper-v1
                   path: trusted-cdn
                   persist-credentials: false
 
@@ -182,11 +175,9 @@ jobs:
 
             - name: Publish the pictures
               env:
-                  CDN_DEST: ${{ inputs.dest || 'internal' }}
                   RELEASE_REPOSITORY: ${{ github.repository }}
                   RELEASE_TAG: ${{ inputs.tag }}
                   RELEASE_CHECKSUM: ${{ inputs.checksum }}
-                  PREVIEW_SSH_PRIVATE_KEY: ${{ secrets.PREVIEW_SSH_PRIVATE_KEY }}
                   SET: ${{ inputs.set }}
                   SET_NAME: ${{ inputs.name }}
                   DRY_RUN: ${{ inputs.dry-run }}

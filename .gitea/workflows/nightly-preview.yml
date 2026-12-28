@@ -2,14 +2,17 @@
 name: Nightly site preview
 
 # Build a package's site from `main` once a night and publish it to the internal
-# preview host at `https://www.preview.pupluppy.internal/<package>/`.
+# preview host at `https://www.preview.pupluppy.internal/<package>/`. With
+# `cdn-set`, the same build also writes the package's website pictures, and the
+# publish replaces `https://cdn.preview.pupluppy.internal/<package>/` with them.
 #
 # Called as `HeroicLands/.github/.gitea/workflows/nightly-preview.yml@<ref>`
 # from a scheduled workflow in the package repository; `docs/nightly-preview.md`
-# shows the caller. The build runs on the `nightly` runner label as one check
-# of `actions/nightly-checks`, so `actions/nightly-report` files an issue when
-# it fails and closes it when a night passes. The publish job runs only after a
-# successful build, so a failed night leaves the last good tree in place.
+# shows the caller. The build runs on the `nightly` runner label as checks of
+# `actions/nightly-checks`, so `actions/nightly-report` files an issue when one
+# fails and closes it when a night passes. The publish job runs only after every
+# check passed and both trees are saved, so a failed night deletes nothing and
+# leaves the last good trees in place.
 #
 # The publisher is the trusted helper in `actions/internal-site-deploy`, checked
 # out at the commit this file pins; `deploy-internal-site.yml` and
@@ -23,6 +26,20 @@ on:
                     The package prefix, the `contentPackage` of the caller's
                     `package-build.config.yaml`, such as `thalorna`.
                 required: true
+                type: string
+            cdn-set:
+                description: >-
+                    The set file the CDN tree carries, such as `alt-art.json`.
+                    Set, the build also writes the website pictures and the
+                    publish replaces the package's CDN tree. Empty, the
+                    publish replaces pages only and leaves the CDN untouched.
+                required: false
+                default: ""
+                type: string
+            cdn-set-name:
+                description: The display name written into the set file. Required with `cdn-set`.
+                required: false
+                default: ""
                 type: string
         secrets:
             PREVIEW_SSH_PRIVATE_KEY:
@@ -48,9 +65,11 @@ jobs:
             ${{ github.server_url != 'https://github.com' && vars.HL_DEPLOY_ENABLED == 'true'
             && github.ref == 'refs/heads/main' }}
         runs-on: nightly
-        timeout-minutes: 240
+        timeout-minutes: 270
         permissions:
             contents: read
+        outputs:
+            website-sha256: ${{ steps.website.outputs.sha256 }}
         env:
             NODE_OPTIONS: --max-old-space-size=6144
         steps:
@@ -65,6 +84,21 @@ jobs:
               with:
                   node-version: ${{ vars.CI_NODE_VERSION || '24' }}
 
+            # The image check fetches the dependencies itself, so it builds
+            # whether or not the site check passed; the second fetch reads the cache.
+            - name: Choose the checks
+              id: checks
+              env:
+                  CDN_SET: ${{ inputs.cdn-set }}
+              run: |
+                  site='{"name": "Site preview build", "timeout-minutes": 180, "command": "npm run build:deps && node_modules/.bin/package-build site build --root preview.pupluppy.internal"}'
+                  images='{"name": "Website image build", "timeout-minutes": 45, "command": "npm run build:deps && node_modules/.bin/package-build website-images --out build/website-images"}'
+                  if [ -n "$CDN_SET" ]; then
+                      echo "checks=[$site, $images]" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "checks=[$site]" >> "$GITHUB_OUTPUT"
+                  fi
+
             # Builds with the package-build the lockfile pins. Exits 0 whatever
             # the build did, so the report always follows.
             - name: Run the nightly checks
@@ -74,9 +108,7 @@ jobs:
                   setup: npm ci
                   retry: 0
                   api-token: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
-                  checks: >-
-                      [{"name": "Site preview build", "timeout-minutes": 180,
-                      "command": "npm run build:deps && node_modules/.bin/package-build site build --root preview.pupluppy.internal"}]
+                  checks: ${{ steps.checks.outputs.checks }}
 
             - name: Report the nightly checks
               if: ${{ !cancelled() }}
@@ -95,6 +127,29 @@ jobs:
                   if-no-files-found: error
                   retention-days: 1
 
+            # The hash travels to the publish job as a job output, beside the
+            # artifact rather than inside it.
+            - name: Hash the website images
+              id: website
+              if: ${{ steps.run.outputs.failed == 'false' && inputs.cdn-set != '' }}
+              run: |
+                  shopt -s nullglob
+                  zips=(build/website-images/*.zip)
+                  if [ "${#zips[@]}" -ne 1 ]; then
+                      echo "::error title=nightly preview::The image build wrote ${#zips[@]} website ZIPs, not one."
+                      exit 1
+                  fi
+                  echo "sha256=$(sha256sum "${zips[0]}" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+            - name: Save website images
+              if: ${{ steps.run.outputs.failed == 'false' && inputs.cdn-set != '' }}
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: nightly-preview-images
+                  path: build/website-images/
+                  if-no-files-found: error
+                  retention-days: 1
+
             # A missing result counts as a failure: the run step ended early.
             - name: Fail when the build failed
               if: ${{ !cancelled() }}
@@ -102,12 +157,14 @@ jobs:
                   FAILED: ${{ steps.run.outputs.failed }}
               run: |
                   if [ "$FAILED" != false ]; then
-                      echo "::error title=nightly preview::The site build failed or did not run."
+                      echo "::error title=nightly preview::The site or image build failed or did not run."
                       exit 1
                   fi
 
     publish:
         name: Publish the preview
+        # Runs only when the whole build job succeeded: pages, pictures and the
+        # hash all exist before anything on the host is deleted.
         needs: build
         # The same host runner and concurrency group as deploy-internal-site.yml,
         # so both publishers share one sender lock.
@@ -122,6 +179,7 @@ jobs:
             PUBLICATION_PACKAGE: ${{ inputs.package }}
             SOURCE_SHA: ${{ github.sha }}
             SOURCE_REPOSITORY: ${{ github.repository }}
+            CDN_SET: ${{ inputs.cdn-set }}
         steps:
             - name: Checkout trusted deployment tools
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -129,7 +187,7 @@ jobs:
                   repository: HeroicLands/.github
                   github-server-url: https://git.pupluppy.org
                   # Advance with the pins in deploy-internal-site.yml and publish-package-cdn.yml.
-                  ref: f6b85d557b42c1919141b5a51d59c1de5c829149
+                  ref: helper-v1
                   path: trusted-deploy
                   persist-credentials: false
 
@@ -144,12 +202,29 @@ jobs:
                   name: nightly-preview-site
                   path: publication/site
 
-            - name: Inventory and validate pages before deployment credentials
+            - name: Download website images
+              if: ${{ inputs.cdn-set != '' }}
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+              with:
+                  name: nightly-preview-images
+                  path: website
+
+            # Checks the ZIP against the build job's hash and its own manifest,
+            # then writes `publication/cdn/<package>/` and the set file.
+            - name: Stage the CDN tree before deployment credentials
+              if: ${{ inputs.cdn-set != '' }}
+              env:
+                  WEBSITE_CHECKSUM: ${{ needs.build.outputs.website-sha256 }}
+                  CDN_SET_NAME: ${{ inputs.cdn-set-name }}
+              run: node trusted-deploy/actions/internal-site-deploy/publish.mjs stage-website publication website
+
+            - name: Inventory and validate the site before deployment credentials
               run: node trusted-deploy/actions/internal-site-deploy/publish.mjs manifest publication
 
             # Accepts only a commit on `main` no older than the published tree,
-            # transfers `www/<package>/` and reads the receipt back over HTTPS.
-            - name: Publish pages
+            # replaces `www/<package>/` and, with a CDN tree, `cdn/<package>/`,
+            # and reads the set file and the receipt back over HTTPS.
+            - name: Publish the site
               env:
                   PREVIEW_SSH_PRIVATE_KEY: ${{ secrets.PREVIEW_SSH_PRIVATE_KEY }}
                   GITEA_TOKEN: ${{ github.token }}

@@ -19,6 +19,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import tls from "node:tls";
+import zlib from "node:zlib";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isEntryPoint } from "../lib/entry.mjs";
 
@@ -320,7 +321,26 @@ export async function prepareLock(lockPath) {
     await fs.chmod(lockPath, 0o600);
 }
 
-export function contextFor({ package: pkg, sourceSha, mode }) {
+/**
+ * The set file a website image tree carries at `cdn/<package>/<file>`: a plain
+ * `.json` name with no path, other than `default.json`, which names the set the
+ * Foundry package ships.
+ */
+export function setFileName(value) {
+    if (
+        typeof value !== "string" ||
+        !/^[a-z0-9][a-z0-9_-]{0,63}\.json$/.test(value) ||
+        value === "default.json"
+    )
+        throw new Error("CDN_SET must be a set file name such as alt-art.json, not default.json");
+    return value;
+}
+/**
+ * The trusted publication context. `cdnSet` comes from the workflow, never from
+ * the artifact: a set file name publishes the package's CDN tree beside its
+ * pages, and an empty value publishes pages alone and leaves the CDN untouched.
+ */
+export function contextFor({ package: pkg, sourceSha, mode, cdnSet }) {
     packageName(pkg);
     if (mode !== undefined) throw new Error("invalid publication mode");
     if (typeof sourceSha !== "string" || !SHA.test(sourceSha))
@@ -330,26 +350,39 @@ export function contextFor({ package: pkg, sourceSha, mode }) {
         sourceSha,
         mode: "main",
         baseUrl: `${PREVIEW_SITE_ORIGIN}/${pkg}/`,
+        cdnSet:
+            cdnSet === undefined || cdnSet === null || cdnSet === "" ? null : setFileName(cdnSet),
     };
 }
-function payloadKey(key, pkg) {
+function payloadKey(key, pkg, cdn) {
     safeKey(key);
     if (
-        !(key === "site/_headers" || key.startsWith(`site/${pkg}/`)) ||
+        !(
+            key === "site/_headers" ||
+            key.startsWith(`site/${pkg}/`) ||
+            (cdn && key.startsWith(`cdn/${pkg}/`))
+        ) ||
         key.split("/").at(-1) === RECEIPT
     )
         throw new Error("invalid artifact file declaration");
     return key;
 }
-/** Package already-built pages; never builds or retrieves CDN bytes. */
+const isPicture = (key, pkg) => /^(icons|images)\//.test(key.slice(`cdn/${pkg}/`.length));
+/**
+ * Inventory already-built pages and, when the context names a set file, the
+ * staged CDN tree. Builds nothing and retrieves nothing.
+ */
 export async function createManifest(root, context) {
     const trusted = contextFor(context);
-    const { package: pkg, sourceSha } = trusted;
+    const { package: pkg, sourceSha, cdnSet } = trusted;
     const files = [];
-    for (const key of await regularFiles(path.join(root, "site"))) {
-        const fullKey = payloadKey(`site/${key}`, pkg);
-        const body = await fs.readFile(path.join(root, fullKey));
-        files.push({ key: fullKey, bytes: body.length, sha256: sha256(body) });
+    const trees = cdnSet ? ["site", "cdn"] : ["site"];
+    for (const tree of trees) {
+        for (const key of await regularFiles(path.join(root, tree))) {
+            const fullKey = payloadKey(`${tree}/${key}`, pkg, cdnSet);
+            const body = await fs.readFile(path.join(root, fullKey));
+            files.push({ key: fullKey, bytes: body.length, sha256: sha256(body) });
+        }
     }
     return {
         schemaVersion: 1,
@@ -358,6 +391,7 @@ export async function createManifest(root, context) {
         builtAt: context.builtAt ?? new Date().toISOString(),
         baseUrl: trusted.baseUrl,
         assetsOrigin: PREVIEW_ASSETS_ORIGIN,
+        cdnSet,
         pageCount: files.filter(
             (file) => file.key.startsWith(`site/${pkg}/`) && /(^|\/)index.html$/.test(file.key),
         ).length,
@@ -366,7 +400,7 @@ export async function createManifest(root, context) {
 }
 export async function validateArtifact(root, context) {
     const trusted = contextFor(context);
-    const { package: pkg, sourceSha } = trusted;
+    const { package: pkg, sourceSha, cdnSet } = trusted;
     const files = await regularFiles(root);
     if (files.length > 100000 || !files.includes("publication.json"))
         throw new Error("invalid artifact inventory");
@@ -385,6 +419,7 @@ export async function validateArtifact(root, context) {
         !timestamp(manifest.builtAt) ||
         manifest.baseUrl !== trusted.baseUrl ||
         manifest.assetsOrigin !== PREVIEW_ASSETS_ORIGIN ||
+        manifest.cdnSet !== cdnSet ||
         !Number.isSafeInteger(manifest.pageCount) ||
         manifest.pageCount < 0 ||
         !Array.isArray(manifest.files)
@@ -392,7 +427,7 @@ export async function validateArtifact(root, context) {
         throw new Error("publication context mismatch");
     const declared = new Set();
     for (const file of manifest.files) {
-        const key = payloadKey(file.key, pkg);
+        const key = payloadKey(file.key, pkg, cdnSet);
         if (
             declared.has(key) ||
             !Number.isSafeInteger(file.bytes) ||
@@ -412,6 +447,14 @@ export async function validateArtifact(root, context) {
         throw new Error("undeclared artifact file");
     for (const key of ["site/_headers", `site/${pkg}/index.html`, `site/${pkg}/404.html`])
         if (!declared.has(key)) throw new Error("missing publication payload");
+    // A CDN tree replaces the package's whole CDN path, so it must hold its set
+    // file and at least one picture: an empty tree would erase the CDN.
+    if (
+        cdnSet &&
+        (!declared.has(`cdn/${pkg}/${cdnSet}`) ||
+            ![...declared].some((key) => key.startsWith(`cdn/${pkg}/`) && isPicture(key, pkg)))
+    )
+        throw new Error("missing CDN payload");
     if (
         files.filter((key) => key.startsWith(`site/${pkg}/`) && /(^|\/)index.html$/.test(key))
             .length !== manifest.pageCount
@@ -423,9 +466,28 @@ export async function validateArtifact(root, context) {
         throw new Error("empty homepage main");
     return manifest;
 }
-export function transferArguments(kind, source, list, ssh, pkg) {
+/**
+ * The remote directory one transfer writes: `www/<package>/` or
+ * `cdn/<package>/`, relative to the forced-rrsync root. Nothing else, the bare
+ * `www/` and `cdn/` roots included, is ever a destination.
+ */
+export function transferTarget(kind, pkg) {
     packageName(pkg);
-    if (!["www", "receipt"].includes(kind)) throw new Error("invalid transfer stage");
+    const tree = { www: "www", receipt: "www", "cdn-add": "cdn", cdn: "cdn" }[kind];
+    if (!tree) throw new Error("invalid transfer stage");
+    const target = `${tree}/${pkg}/`;
+    if (!/^(www|cdn)\/[a-z][a-z0-9]{0,63}\/$/.test(target))
+        throw new Error("invalid transfer destination");
+    return target;
+}
+/**
+ * rsync arguments for one stage. `www` and `cdn` replace their package tree:
+ * files the source lacks are deleted once the transfer completes. `cdn-add`
+ * writes the CDN tree without deleting, so new pictures exist before the pages
+ * that use them; `receipt` writes the completion receipt alone.
+ */
+export function transferArguments(kind, source, list, ssh, pkg) {
+    const target = transferTarget(kind, pkg);
     const args = [
         "--recursive",
         "--times",
@@ -439,7 +501,7 @@ export function transferArguments(kind, source, list, ssh, pkg) {
         ssh,
     ];
     if (kind === "www") args.push("--delete-delay", `--exclude=/${RECEIPT}`);
-    const target = `www/${pkg}/`;
+    if (kind === "cdn") args.push("--delete-delay");
     args.push(source.endsWith("/") ? source : source + "/", `${DESTINATION}:${target}`);
     return args;
 }
@@ -455,14 +517,24 @@ export async function assertPublicationEligible(
     if (receipt && !(await isAncestor(receipt.sourceSha, sourceSha)))
         throw new Error("candidate build is older than or divergent from published receipt");
 }
+/**
+ * Publish under one lock. With a CDN tree the order is: add the new pictures,
+ * replace the pages, replace the CDN tree (deleting files the build did not
+ * write), read the set file back, and only then write the completion receipt.
+ */
 export async function publishValidated(
     manifest,
-    { withLock, currentMain, readReceipt, isAncestor, send },
+    { withLock, currentMain, readReceipt, isAncestor, send, verifyCdn },
 ) {
     await withLock(async () => {
         const state = { currentMain, readReceipt, isAncestor };
         await assertPublicationEligible(manifest.sourceSha, state);
+        if (manifest.cdnSet) await send("cdn-add");
         await send("www");
+        if (manifest.cdnSet) {
+            await send("cdn");
+            await verifyCdn();
+        }
         await send("receipt");
         const completed = await readReceipt();
         if (!completed || completed.sourceSha !== manifest.sourceSha)
@@ -550,6 +622,32 @@ export async function readPublicationReceipt(manifest, { fetchImpl = fetch, sign
         throw new Error("published receipt schema rejected");
     return receipt;
 }
+/** Read the published set file back over HTTPS and check it against the manifest. */
+export async function verifyPublishedCdn(manifest, { fetchImpl = fetch, signal } = {}) {
+    if (fetchImpl === fetch) trustPreviewRoot();
+    const key = `cdn/${manifest.package}/${manifest.cdnSet}`;
+    const declared = manifest.files.find((file) => file.key === key);
+    if (!declared) throw new Error("the manifest declares no CDN set file");
+    let response;
+    try {
+        response = await fetchImpl(
+            `${PREVIEW_ASSETS_ORIGIN}/${manifest.package}/${manifest.cdnSet}`,
+            {
+                redirect: "error",
+                cache: "no-store",
+                headers: { "Cache-Control": "no-cache" },
+                signal: withTimeout(signal, 30000),
+            },
+        );
+    } catch {
+        throw new Error("published CDN set lookup failed");
+    }
+    if (response.redirected || response.status !== 200)
+        throw new Error("published CDN set is missing");
+    const body = Buffer.from(await response.arrayBuffer());
+    if (body.length !== declared.bytes || sha256(body) !== declared.sha256)
+        throw new Error("published CDN set does not match the publication");
+}
 const shellQuote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 export async function withSshIdentity(key, task) {
     if (!key?.trim())
@@ -619,6 +717,7 @@ export async function sendPublication(
             withLock: async (fn) => fn(),
             currentMain: () => currentMain(repository, token, { fetchImpl, signal }),
             readReceipt: () => readPublicationReceipt(manifest, { fetchImpl, signal }),
+            verifyCdn: () => verifyPublishedCdn(manifest, { fetchImpl, signal }),
             isAncestor: (ancestor, descendant) =>
                 isCommitAncestor(repository, ancestor, descendant, token, {
                     fetchImpl,
@@ -626,10 +725,12 @@ export async function sendPublication(
                 }),
             send: async (kind) => {
                 checkCancellation(signal);
+                const tree =
+                    kind === "www" ? "site"
+                    : kind === "receipt" ? null
+                    : "cdn";
                 const source =
-                    kind === "www" ?
-                        path.join(root, "site", manifest.package)
-                    :   path.join(temp, "receipt");
+                    tree ? path.join(root, tree, manifest.package) : path.join(temp, "receipt");
                 if (kind === "receipt") {
                     await fs.mkdir(source);
                     await fs.writeFile(
@@ -640,9 +741,18 @@ export async function sendPublication(
                 }
                 const files = await regularFiles(source),
                     list = path.join(temp, `${kind}.list`);
+                // A replacing transfer deletes what its source lacks, so its
+                // source must still hold the payload the manifest declared.
+                const declared = manifest.files
+                    .map((file) => file.key)
+                    .filter((key) => tree && key.startsWith(`${tree}/${manifest.package}/`))
+                    .map((key) => key.slice(`${tree}/${manifest.package}/`.length))
+                    .sort();
+                if (tree && JSON.stringify(files) !== JSON.stringify(declared))
+                    throw new Error(`the ${kind} source differs from the manifest`);
                 // Parent directories enable recursive deletion with --files-from.
-                const parents = new Set(kind === "www" ? ["."] : []);
-                if (kind === "www")
+                const parents = new Set(tree ? ["."] : []);
+                if (tree)
                     for (const file of files) {
                         let parent = path.posix.dirname(file);
                         while (parent !== ".") {
@@ -666,7 +776,7 @@ export async function sendPublication(
     });
 }
 /**
- * The package-build the manual CDN adapter runs. `actions/cdn-publisher` pins it
+ * The package-build the release CDN adapter runs. `actions/cdn-publisher` pins it
  * with a lockfile, and the workflow installs it with install scripts disabled.
  */
 export const PUBLISHER = fileURLToPath(
@@ -851,13 +961,13 @@ export async function releaseWebsite({ root, env, signal }) {
 }
 
 /** Check a `.sha256` file's text: one `<hash>  <name>` line recording `checksum`. */
-export function checkChecksumFile(text, name, checksum) {
+export function checkChecksumFile(text, name, checksum, label = "RELEASE_CHECKSUM") {
     if (
         !/^[0-9a-f]{64} {2}[^\n]+\n$/.test(text) ||
         text.slice(66, -1) !== name ||
         text.slice(0, 64) !== checksum
     )
-        throw new Error(`${name}.sha256 does not record RELEASE_CHECKSUM for ${name}`);
+        throw new Error(`${name}.sha256 does not record ${label} for ${name}`);
 }
 
 function githubHeaders(token, accept) {
@@ -1013,7 +1123,7 @@ export async function fetchWebsiteRelease({
  * any CDN credential reaches the publisher. `dir` holds `zipName` and its
  * `.sha256` and nothing else.
  */
-export async function verifiedWebsiteZip(dir, checksum, zipName) {
+export async function verifiedWebsiteZip(dir, checksum, zipName, label = "RELEASE_CHECKSUM") {
     const entries = await fs.readdir(dir).catch(() => {
         throw new Error("the website download directory is missing");
     });
@@ -1029,18 +1139,224 @@ export async function verifiedWebsiteZip(dir, checksum, zipName) {
         if (!stat.isFile() || stat.nlink !== 1)
             throw new Error(`${path.basename(file)} is not a regular file`);
     }
-    checkChecksumFile(await fs.readFile(`${zip}.sha256`, "utf8"), zipName, checksum);
+    checkChecksumFile(await fs.readFile(`${zip}.sha256`, "utf8"), zipName, checksum, label);
     const hash = createHash("sha256");
     for await (const chunk of (await fs.open(zip)).createReadStream()) hash.update(chunk);
-    if (hash.digest("hex") !== checksum)
-        throw new Error(`${zipName} does not match RELEASE_CHECKSUM`);
+    if (hash.digest("hex") !== checksum) throw new Error(`${zipName} does not match ${label}`);
     return zip;
 }
 
+/** The largest website ZIP the staging step reads, and the most its pictures may expand to. */
+const MAX_WEBSITE_ZIP_BYTES = 1024 * 1024 * 1024;
+const MAX_WEBSITE_TREE_BYTES = 4 * 1024 * 1024 * 1024;
+const MAX_WEBSITE_MEMBERS = 100000;
+const WEBSITE_MANIFEST = "website-images.json";
+// A picture root, then names that do not start with a dot.
+const WEBSITE_MEMBER = /^(icons|images)(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+$/;
+
 /**
- * Manual CDN adapter: publish a verified release's website ZIP with the pinned
- * publisher, run in the release tree, and configure one pinned SSH alias for
- * internal writes.
+ * Read a ZIP held in memory into a map of member name to bytes, in central
+ * directory order. Accepts stored and deflated members only, and refuses
+ * ZIP64, encryption, multiple disks, duplicate names, directory entries and
+ * any member whose size or CRC differs from its central record.
+ */
+export function readZip(buffer) {
+    const fail = (why) => {
+        throw new Error(`the website ZIP ${why}`);
+    };
+    if (buffer.length < 22) fail("is too short");
+    let end = -1;
+    for (let at = buffer.length - 22; at >= Math.max(0, buffer.length - 22 - 0xffff); at--)
+        if (buffer.readUInt32LE(at) === 0x06054b50) {
+            end = at;
+            break;
+        }
+    if (end < 0) fail("has no end of central directory record");
+    const count = buffer.readUInt16LE(end + 10),
+        size = buffer.readUInt32LE(end + 12),
+        offset = buffer.readUInt32LE(end + 16);
+    if (
+        buffer.readUInt16LE(end + 4) !== 0 ||
+        buffer.readUInt16LE(end + 6) !== 0 ||
+        buffer.readUInt16LE(end + 8) !== count ||
+        count === 0xffff ||
+        size === 0xffffffff ||
+        offset === 0xffffffff ||
+        offset + size > end
+    )
+        fail("uses a layout the staging step does not read");
+    if (count > MAX_WEBSITE_MEMBERS) fail("holds too many members");
+    const members = new Map();
+    let at = offset,
+        expanded = 0;
+    for (let index = 0; index < count; index++) {
+        if (at + 46 > offset + size || buffer.readUInt32LE(at) !== 0x02014b50)
+            fail("has a damaged central directory");
+        const flags = buffer.readUInt16LE(at + 8),
+            method = buffer.readUInt16LE(at + 10),
+            crc = buffer.readUInt32LE(at + 16),
+            packed = buffer.readUInt32LE(at + 20),
+            unpacked = buffer.readUInt32LE(at + 24),
+            nameLength = buffer.readUInt16LE(at + 28),
+            local = buffer.readUInt32LE(at + 42);
+        const name = buffer.toString("utf8", at + 46, at + 46 + nameLength);
+        at += 46 + nameLength + buffer.readUInt16LE(at + 30) + buffer.readUInt16LE(at + 32);
+        if (flags & 0x0001) fail(`encrypts ${name}`);
+        if (method !== 0 && method !== 8) fail(`compresses ${name} with an unknown method`);
+        if (name.endsWith("/") || members.has(name))
+            fail(`repeats or holds a directory entry ${name}`);
+        if (local + 30 > offset || buffer.readUInt32LE(local) !== 0x04034b50)
+            fail(`has no local header for ${name}`);
+        const start =
+            local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
+        if (start + packed > offset) fail(`has ${name} overlapping its central directory`);
+        expanded += unpacked;
+        if (expanded > MAX_WEBSITE_TREE_BYTES) fail("expands beyond its size limit");
+        const raw = buffer.subarray(start, start + packed);
+        let body;
+        try {
+            body =
+                method === 0 ?
+                    Buffer.from(raw)
+                :   zlib.inflateRawSync(raw, { maxOutputLength: Math.max(unpacked, 1) });
+        } catch {
+            fail(`cannot expand ${name}`);
+        }
+        if (body.length !== unpacked || (method === 0 && packed !== unpacked))
+            fail(`records the wrong size for ${name}`);
+        if (zlib.crc32(body) >>> 0 !== crc) fail(`records the wrong CRC for ${name}`);
+        members.set(name, body);
+    }
+    if (at !== offset + size) fail("has a damaged central directory");
+    return members;
+}
+
+/**
+ * Check the website ZIP's members against the `website-images.json` it carries
+ * first: the package and version match, every picture is listed once with its
+ * exact size and SHA-256, and the ZIP holds nothing the manifest does not list.
+ */
+export function websiteManifest(members, pkg, version) {
+    const names = [...members.keys()];
+    if (names[0] !== WEBSITE_MANIFEST)
+        throw new Error(`the website ZIP does not start with ${WEBSITE_MANIFEST}`);
+    let manifest;
+    try {
+        manifest = JSON.parse(members.get(WEBSITE_MANIFEST).toString("utf8"));
+    } catch {
+        throw new Error(`the website ZIP's ${WEBSITE_MANIFEST} is not JSON`);
+    }
+    if (
+        manifest?.package !== pkg ||
+        manifest.version !== version ||
+        !Array.isArray(manifest.assets)
+    )
+        throw new Error(
+            `the website ZIP's ${WEBSITE_MANIFEST} does not describe ${pkg} ${version}`,
+        );
+    const targets = new Set();
+    for (const asset of manifest.assets) {
+        const target = asset?.target;
+        if (typeof target !== "string" || !WEBSITE_MEMBER.test(target) || targets.has(target))
+            throw new Error(`the website ZIP lists an invalid picture path ${String(target)}`);
+        safeKey(target);
+        if (
+            typeof asset.address !== "string" ||
+            !asset.address ||
+            typeof asset.shipped !== "boolean" ||
+            !Number.isSafeInteger(asset.size) ||
+            !HASH.test(asset.sha256)
+        )
+            throw new Error(`the website ZIP lists ${target} without its address, size or hash`);
+        const body = members.get(target);
+        if (!body) throw new Error(`the website ZIP lists ${target} but does not hold it`);
+        if (body.length !== asset.size || sha256(body) !== asset.sha256)
+            throw new Error(`the website ZIP's ${target} does not match its manifest`);
+        targets.add(target);
+    }
+    if (targets.size === 0) throw new Error("the website ZIP holds no pictures");
+    if (names.length !== targets.size + 1)
+        throw new Error("the website ZIP holds a member its manifest does not list");
+    return manifest;
+}
+
+/**
+ * The set file for the staged tree: every picture the Foundry package leaves
+ * out, addressed on the preview CDN. Its shape is the one `package-build cdn
+ * publish` writes.
+ */
+export function websiteSet(manifest, pkg, name) {
+    const set = {
+        name,
+        package: pkg,
+        assets: manifest.assets
+            .filter((asset) => !asset.shipped)
+            .map((asset) => ({
+                address: asset.address,
+                source: `${PREVIEW_ASSETS_ORIGIN}/${pkg}/${asset.target}`,
+                target: asset.target,
+                size: asset.size,
+            }))
+            .sort((a, b) => (a.target < b.target ? -1 : 1)),
+    };
+    return Buffer.from(`${JSON.stringify(set, null, 4)}\n`, "utf8");
+}
+
+/**
+ * Stage the package's CDN tree under `<root>/cdn/<package>/` from the website
+ * image ZIP the build job wrote. `website` holds exactly
+ * `<package>-website-<version>.zip` and its `.sha256`; the ZIP must hash to
+ * `checksum`, the value the build job reported. The members are written as the
+ * ZIP names them, then the set file `cdnSet` with display name `setName`. Uses
+ * no credential.
+ */
+export async function stageWebsite(root, website, { package: pkg, cdnSet, checksum, setName }) {
+    packageName(pkg);
+    setFileName(cdnSet);
+    const expected = typeof checksum === "string" ? checksum.trim().toLowerCase() : "";
+    if (!HASH.test(expected))
+        throw new Error("WEBSITE_CHECKSUM must be the website ZIP's 64-digit SHA-256");
+    if (
+        typeof setName !== "string" ||
+        !setName.trim() ||
+        setName.length > 200 ||
+        /[\u0000-\u001f]/.test(setName)
+    )
+        throw new Error("CDN_SET_NAME must be the set's display name");
+    const entries = await fs.readdir(website).catch(() => {
+        throw new Error("the website image directory is missing");
+    });
+    const zips = entries.filter((name) => name.endsWith(".zip"));
+    const match =
+        zips.length === 1 &&
+        new RegExp(`^${pkg}-website-(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?)\\.zip$`).exec(zips[0]);
+    if (!match)
+        throw new Error(`the website image directory must hold one ${pkg}-website-<version>.zip`);
+    const zip = await verifiedWebsiteZip(website, expected, zips[0], "WEBSITE_CHECKSUM");
+    if ((await fs.stat(zip)).size > MAX_WEBSITE_ZIP_BYTES)
+        throw new Error("the website ZIP is too large");
+    const members = readZip(await fs.readFile(zip));
+    const manifest = websiteManifest(members, pkg, match[1]);
+    const cdn = path.join(root, "cdn");
+    if (await exists(cdn)) throw new Error("the publication already holds a cdn tree");
+    const base = path.join(cdn, pkg);
+    for (const asset of manifest.assets) {
+        const file = path.join(base, ...asset.target.split("/"));
+        await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o755 });
+        await fs.writeFile(file, members.get(asset.target), { flag: "wx", mode: 0o644 });
+    }
+    await fs.writeFile(path.join(base, cdnSet), websiteSet(manifest, pkg, setName.trim()), {
+        flag: "wx",
+        mode: 0o644,
+    });
+    console.log(`Staged ${manifest.assets.length} pictures and ${cdnSet} from ${zips[0]}.`);
+    return manifest;
+}
+
+/**
+ * Release CDN adapter: publish a verified release's website ZIP to the public
+ * Cloudflare R2 bucket with the pinned publisher, run in the release tree. The
+ * internal CDN is written only by the site publication, never here.
  */
 export async function runCdn({
     env = process.env,
@@ -1050,8 +1366,6 @@ export async function runCdn({
     website = "website-release",
     publisher = PUBLISHER,
 } = {}) {
-    const dest = env.CDN_DEST || "internal";
-    if (!["internal", "cloudflare"].includes(dest)) throw new Error("invalid CDN destination");
     if (!env.SET || !env.SET_NAME || !["true", "false"].includes(env.DRY_RUN || "false"))
         throw new Error("invalid manual CDN inputs");
     const { checksum, zipName } = await releaseWebsite({ root, env, signal });
@@ -1061,7 +1375,7 @@ export async function runCdn({
         "cdn",
         "publish",
         "--dest",
-        dest,
+        "cloudflare",
         "--zip",
         zip,
         "--set",
@@ -1070,59 +1384,14 @@ export async function runCdn({
         env.SET_NAME,
     ];
     if (env.DRY_RUN === "true") args.push("--dry-run");
-    const cwd = path.resolve(root);
-    const publish = (childEnv) =>
-        run(process.execPath, args, {
-            env: childEnv,
-            cwd,
-            stdio: "inherit",
-            signal,
-        });
     const childEnv = { PATH: env.PATH, LANG: "C.UTF-8" };
-    if (dest === "cloudflare") {
-        for (const key of [
-            "CDN_ENDPOINT",
-            "CDN_BUCKET",
-            "CDN_ACCESS_KEY_ID",
-            "CDN_SECRET_ACCESS_KEY",
-        ])
-            if (env[key]) childEnv[key] = env[key];
-        return publish(childEnv);
-    }
-    if (env.DRY_RUN === "true") return publish(childEnv);
-    return withSshIdentity(env.PREVIEW_SSH_PRIVATE_KEY, async ({ temp }) => {
-        const config = path.join(temp, "ssh_config");
-        const quoted = (value) => '"' + value.replaceAll('"', '\\"') + '"';
-        await fs.writeFile(
-            config,
-            [
-                "Host heroiclands-internal",
-                "  HostName 192.168.40.15",
-                "  User preview-publish",
-                `  IdentityFile ${quoted(path.join(temp, "identity"))}`,
-                `  UserKnownHostsFile ${quoted(path.join(temp, "known_hosts"))}`,
-                "  GlobalKnownHostsFile /dev/null",
-                "  StrictHostKeyChecking yes",
-                "  IdentitiesOnly yes",
-                "  BatchMode yes",
-                "  PasswordAuthentication no",
-                "  ConnectTimeout 30",
-                "",
-            ].join("\n"),
-            { mode: 0o600 },
-        );
-        // The transport invokes ssh by name; a private shim supplies its config
-        // without modifying the runner's SSH files or forwarding the secret.
-        await fs.writeFile(
-            path.join(temp, "ssh"),
-            `#!/bin/sh\nexec /usr/bin/ssh -F ${shellQuote(config)} "$@"\n`,
-            { mode: 0o700 },
-        );
-        return publish({
-            ...childEnv,
-            PATH: temp + path.delimiter + childEnv.PATH,
-            CDN_INTERNAL_DESTINATION: "heroiclands-internal:cdn",
-        });
+    for (const key of ["CDN_ENDPOINT", "CDN_BUCKET", "CDN_ACCESS_KEY_ID", "CDN_SECRET_ACCESS_KEY"])
+        if (env[key]) childEnv[key] = env[key];
+    return run(process.execPath, args, {
+        env: childEnv,
+        cwd: path.resolve(root),
+        stdio: "inherit",
+        signal,
     });
 }
 async function main(signal) {
@@ -1131,15 +1400,24 @@ async function main(signal) {
         console.log(`Usage: publish.mjs <command> [paths]
 
 Commands:
+  stage-website [artifact-root] [website-dir]
+                                          Stage the CDN tree from a website ZIP
   manifest [artifact-root]                Create and validate a manifest
   validate [artifact-root]                Validate an artifact
   publish [artifact-root]                 Publish a main artifact under a lock
   locked [artifact-root]                  Publish a main artifact with the lock held
   cdn-fetch [release-root] [website-dir]  Download and verify a release's website ZIP
-  cdn [release-root] [website-dir]        Publish the verified ZIP to the CDN
+  cdn [release-root] [website-dir]        Publish the verified ZIP to Cloudflare
 
 Artifact root defaults to publication. Artifacts require SOURCE_SHA and
-PUBLICATION_PACKAGE. Pages are not counted against any bound.
+PUBLICATION_PACKAGE. CDN_SET names the set file and adds the package's CDN
+tree to the publication; empty, the publication holds pages alone and the CDN
+is left untouched. Pages are not counted against any bound.
+
+stage-website reads <website-dir>, default website, which holds the build's
+<package>-website-<version>.zip and its .sha256. It requires
+PUBLICATION_PACKAGE, CDN_SET, CDN_SET_NAME and WEBSITE_CHECKSUM, the ZIP's
+SHA-256 the build job reported, and writes <artifact-root>/cdn/<package>/.
 
 The release root is a checkout of the release tag and defaults to release; the
 website directory defaults to website-release. Both CDN commands require
@@ -1147,14 +1425,13 @@ RELEASE_TAG, RELEASE_CHECKSUM (the website ZIP's SHA-256) and
 RELEASE_REPOSITORY, the forge repository whose GitHub mirror holds the release.
 
 Credentials by command:
-  manifest, validate: none.
+  stage-website, manifest, validate: none.
   publish, locked: GITEA_TOKEN and PREVIEW_SSH_PRIVATE_KEY.
   cdn-fetch: optional PACKAGE_BUILD_GITHUB_API_TOKEN, read-only, sent only to
     https://api.github.com.
-  cdn: internal writes require PREVIEW_SSH_PRIVATE_KEY; internal dry runs need none.
-    Cloudflare uses CDN_ENDPOINT, CDN_BUCKET, CDN_ACCESS_KEY_ID and
-    CDN_SECRET_ACCESS_KEY. SET and SET_NAME are required; CDN_DEST defaults to
-    internal and DRY_RUN defaults to false.`);
+  cdn: CDN_ENDPOINT, CDN_BUCKET, CDN_ACCESS_KEY_ID and CDN_SECRET_ACCESS_KEY;
+    a dry run needs none. SET and SET_NAME are required; DRY_RUN defaults to
+    false.`);
         return;
     }
     if (command === "cdn-fetch" || command === "cdn") {
@@ -1167,10 +1444,21 @@ Credentials by command:
             }));
         return runCdn({ root: releaseRoot, website, signal });
     }
+    if (command === "stage-website") {
+        const [, website = "website"] = process.argv.slice(3);
+        await stageWebsite(root, website, {
+            package: process.env.PUBLICATION_PACKAGE,
+            cdnSet: process.env.CDN_SET,
+            checksum: process.env.WEBSITE_CHECKSUM,
+            setName: process.env.CDN_SET_NAME,
+        });
+        return;
+    }
     const context = {
         mode: process.env.PUBLICATION_MODE,
         package: process.env.PUBLICATION_PACKAGE,
         sourceSha: process.env.SOURCE_SHA,
+        cdnSet: process.env.CDN_SET,
     };
     if (command === "manifest") {
         const manifest = await createManifest(root, context);
