@@ -1,4 +1,7 @@
+// This file is part of HeroicLands.
+// Copyright (c) 2026-2027 Tom Rodriguez ("Toasty") — <toasty@heroiclands.org>
 // SPDX-License-Identifier: GPL-3.0-or-later
+
 //
 // Global configuration for the scheduled Renovate run. The shared preset is
 // merged in here so the run needs no per-repository file; a repository may
