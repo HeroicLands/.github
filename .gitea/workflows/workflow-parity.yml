@@ -9,6 +9,7 @@ on:
         types: [opened, reopened, synchronize]
         paths:
             - ".gitea/workflows/**"
+            - ".github/ISSUE_TEMPLATE/**"
             - "ci/**"
             - "githooks/**"
             - "actions/**"

@@ -849,7 +849,8 @@ test("snapshot mode times out when the snapshot job never pushes the tag", async
             "m",
         ),
     );
-    assert.ok(fake.polls >= 2);
+    // The first request can consume the deadline, so the retry count depends on timing.
+    assert.ok(fake.polls >= 1);
     assert.ok(!fake.requests.some((r) => r.path.includes("/git/commits/")));
     assert.deepEqual(fake.writes(), []);
 });

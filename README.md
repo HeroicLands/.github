@@ -1016,6 +1016,22 @@ pause the schedule with the variable before changing the preset.
 `RENOVATE_VERSION` in the workflow is an exact version. Raise it in a pull
 request here and validate both files with the new version first.
 
+## Broken-link issue form
+
+The shared [broken-link form](.github/ISSUE_TEMPLATE/broken-link.yml) asks for
+the missing page's address, the referring page when available, and optional
+notes. GitHub offers this form as an organization default to repositories that
+have no issue templates of their own. The plain issue form remains available.
+
+A content repository with its own issue templates receives the form by copying
+`.github/ISSUE_TEMPLATE/broken-link.yml` from this repository into the same path
+in its own default branch. GitHub does not combine local issue templates with
+organization defaults. When updating the shared form, copy it again into each
+repository that maintains a local copy. If a repository has
+`.github/ISSUE_TEMPLATE/config.yml`, set `blank_issues_enabled: true` there to
+keep the plain issue form available; preserve its repository-specific contact
+links.
+
 ## `SECURITY.md`
 
 The organisation's default security policy, inherited by every repository that

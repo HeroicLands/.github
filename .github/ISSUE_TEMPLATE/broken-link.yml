@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Broken link
+description: Report a link to a missing page.
+title: "Broken link: "
+body:
+  - type: input
+    id: followed-address
+    attributes:
+      label: Address followed
+      description: Paste the address of the missing page.
+    validations:
+      required: true
+  - type: input
+    id: referring-page
+    attributes:
+      label: Referring page
+      description: Paste the address of the page containing the link, if available.
+    validations:
+      required: false
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Add any other information you want to share.
+    validations:
+      required: false
