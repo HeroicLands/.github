@@ -10,6 +10,38 @@ single command line and is scoped by what it *reads*: the content tree, `lang/`,
 `styles/`, `src/`, the assets and the manifest. Repository governance is none of
 those, which is what this repository is for.
 
+## `scripts/update-header.py`
+
+This script gives the source files of the HeroicLands repositories one identical
+three-line header, written in each file's own comment style:
+
+```text
+This file is part of HeroicLands.
+Copyright (c) 2024-2027 Tom Rodriguez ("Toasty") — <toasty@heroiclands.org>
+SPDX-License-Identifier: GPL-3.0-or-later
+```
+
+It runs by hand only. No workflow, hook or nightly job calls it.
+
+```sh
+python3 scripts/update-header.py                       # dry run: counts and 5 example diffs per repository
+python3 scripts/update-header.py --year 2027 --write   # edit the files
+python3 scripts/update-header.py --check               # exit 1 if any file differs; writes nothing
+python3 scripts/update-header.py --repo /path/to/repo  # one or more repositories (repeatable)
+```
+
+- The default repositories are the checkouts directly under `/Volumes/Data/src/HeroicLands`, except `earth-wordlists`, `dnd5e-compat` and `hl-harn.worktrees`.
+- Only tracked files are read. `--write` refuses a repository with uncommitted changes unless `--force` is given.
+- A file that has a header gets the canonical one. A source file without one gets one added. A second run changes nothing.
+- The files covered are `.js .mjs .cjs .ts .mts .cts .tsx .jsx .py .sh .el .css .scss .hbs` and extensionless files that start with `#!`. A shebang stays on line 1.
+- Markdown, JSON, YAML, HTML, generated and vendored files, fixtures, `.min.` and `.d.ts` files, and the paths `node_modules`, `build`, `dist`, `vendor`, `.claude`, `.changeset` and `assets/content` are left alone.
+- Files under any `.githooks/` directory are skipped with the reason `installed hook copy`. They are installed copies of the canonical `githooks/` set, and the `actions/githooks` check compares them byte for byte with it, so a header edit would fail that check. The canonical `githooks/` sources in this repository are processed like any other file.
+- A file whose copyright line names someone else is skipped and listed.
+- A file that already has a header keeps the first year that header shows. A file that gets a new header shows the year of its first commit. The first year is never before 2024 and never after the last year. `--git-first-year` uses the first-commit year for every file.
+- The SPDX identifier is kept from the old header. A file with none gets `GPL-3.0-or-later`, or `OFL-1.1` in the `fonts` repository.
+
+Run the tests with `python3 -m unittest discover -s scripts -p 'test_*.py'`.
+
 ## `actions/dependency-cache`
 
 The [dependency snapshot helper](actions/dependency-cache/README.md) inventories
