@@ -25,7 +25,8 @@ jobs:
     runs-on: light
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ vars.CI_NODE_VERSION || '24' }}
+      # The runner image carries Node, as the job above relies on. setup-node
+      # is left out because it reads its Node version manifest from the
+      # GitHub API without a token, and that shared limit fails this job. The
+      # tests mock every request and need no network.
       - run: node --test actions/no-attribution/no-attribution.test.mjs
