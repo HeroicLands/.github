@@ -44,6 +44,9 @@ function assertLabel(label) {
 const GITEA = ".gitea";
 const HOST = "'https://github.com'";
 
+/** The commit every shared action is pinned to. */
+const PIN = "d008506ab7a24fffd6ae96cf0e3306cd3fda4cab";
+
 /** The expression of a job `if`, without its `${{ }}` wrapper or surplus whitespace. */
 const expression = (value) =>
     String(value ?? "")
@@ -164,7 +167,7 @@ test("release: the script names, the asset guard and the release asset list", ()
         "${{ steps.books.outputs.files }}",
     ]);
     assert.equal(b.get("The assets exist").id, "assets");
-    assert.equal(b.get("Create GitHub Release").uses, "HeroicLands/.github/actions/github-release@797f648381288578bc28ba357bfe47a8368340e4");
+    assert.equal(b.get("Create GitHub Release").uses, "HeroicLands/.github/actions/github-release@" + PIN);
 });
 
 test("release: the caller chooses how the tag reaches GitHub, and mirrored stays the default", () => {
@@ -433,7 +436,7 @@ test("release: the published Release is stamped with its milestone, before the p
     const stamp = steps.get("Stamp the release milestone");
     assert.equal(names.indexOf("Stamp the release milestone"), names.indexOf("Create GitHub Release") + 1);
     assert.equal(names.at(-1), "Post-release");
-    assert.equal(stamp.uses, "HeroicLands/.github/actions/stamp-release-milestone@main");
+    assert.equal(stamp.uses, "HeroicLands/.github/actions/stamp-release-milestone@" + PIN + "");
     assert.equal(expression(stamp.if), "steps.decide.outputs.release == 'true'");
     assert.equal(stamp["continue-on-error"], true);
     assert.equal(stamp["timeout-minutes"], 10, "a hung connection cannot hold back Post-release");
@@ -534,7 +537,7 @@ test("every step output a Gitea workflow reads is one the shared action declares
         for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
             const shared = new Map();
             for (const step of job.steps ?? []) {
-                const match = /^HeroicLands\/\.github\/actions\/([a-z-]+)@main$/.exec(step.uses ?? "");
+                const match = /^HeroicLands\/\.github\/actions\/([a-z-]+)@[0-9a-f]{40}$/.exec(step.uses ?? "");
                 if (match && step.id) shared.set(step.id, match[1]);
             }
             for (const [id, action] of shared) {
@@ -600,11 +603,11 @@ describe("release-npm-package.yml", () => {
             "Stamp the release milestone",
         ]);
         const versionPr = steps.get("Create or update the Version Packages PR");
-        assert.equal(versionPr.uses, "HeroicLands/.github/actions/version-pr@main");
+        assert.equal(versionPr.uses, "HeroicLands/.github/actions/version-pr@" + PIN + "");
         assert.equal(versionPr.id, "changesets");
         assert.equal(versionPr.with.token, "${{ secrets.RELEASE_BOT_TOKEN }}");
         const tag = steps.get("Tag the version commit");
-        assert.equal(tag.uses, "HeroicLands/.github/actions/release-tag@main");
+        assert.equal(tag.uses, "HeroicLands/.github/actions/release-tag@" + PIN + "");
         assert.equal(tag.id, "tag");
         assert.equal(expression(tag.if), "steps.changesets.outputs['has-changesets'] == 'false'");
         assert.equal(steps.get("Install dependencies").run, "npm ci");
@@ -612,7 +615,7 @@ describe("release-npm-package.yml", () => {
 
     test("it stamps the release milestone only when it pushed the tag, and never fails on it", () => {
         const stamp = steps.get("Stamp the release milestone");
-        assert.equal(stamp.uses, "HeroicLands/.github/actions/stamp-release-milestone@main");
+        assert.equal(stamp.uses, "HeroicLands/.github/actions/stamp-release-milestone@" + PIN + "");
         assert.equal(expression(stamp.if), "steps.tag.outputs.pushed == 'true'");
         assert.equal(stamp["continue-on-error"], true);
         assert.equal(stamp["timeout-minutes"], 10);
@@ -671,7 +674,7 @@ describe("stamp-release-milestones.yml", () => {
         assert.equal(checkout.with.token, "${{ secrets.RELEASE_BOT_TOKEN }}");
         assert.equal(checkout.with["fetch-depth"], 0);
         const stamp = steps.get("Stamp the release milestones");
-        assert.equal(stamp.uses, "HeroicLands/.github/actions/stamp-release-milestone@main");
+        assert.equal(stamp.uses, "HeroicLands/.github/actions/stamp-release-milestone@" + PIN + "");
         assert.equal(stamp["continue-on-error"], true);
         assert.deepEqual(stamp.with, {
             token: "${{ secrets.RELEASE_BOT_TOKEN }}",
@@ -838,4 +841,21 @@ test("github-snapshot: deleting other GitHub refs is off by default and reaches 
     const action = parse(readFileSync(new URL("actions/github-snapshot/action.yml", root), "utf8"));
     assert.equal(action.inputs["delete-other-refs"].default, "false");
     assert.equal(action.runs.steps[0].env.SNAPSHOT_DELETE_OTHER_REFS, "${{ inputs.delete-other-refs }}");
+});
+
+test("every step that calls this repository's own action pins it by full commit SHA, the same one throughout", () => {
+    const pins = new Set();
+    for (const file of readdirSync(new URL(`${GITEA}/workflows/`, root)).filter((name) => name.endsWith(".yml"))) {
+        const workflow = load(GITEA, file);
+        for (const job of Object.values(workflow.jobs ?? {})) {
+            for (const step of job.steps ?? []) {
+                const match = /^HeroicLands\/\.github\/actions\/[a-z0-9-]+@(.+)$/.exec(step.uses ?? "");
+                if (!match) continue;
+                assert.match(match[1], /^[0-9a-f]{40}$/, `${file}: ${step.uses} must be pinned by full commit SHA`);
+                pins.add(match[1]);
+            }
+        }
+    }
+    assert.ok(pins.size > 0, "no step calls a shared action");
+    assert.equal(pins.size, 1, `shared actions must share one pinned commit, found ${[...pins].join(", ")}`);
 });

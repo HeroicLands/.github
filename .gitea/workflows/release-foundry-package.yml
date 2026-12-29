@@ -291,7 +291,7 @@ jobs:
             # changesets 3 versions nothing and the action fails.
             - name: Create or update the Version Packages PR
               id: changesets
-              uses: HeroicLands/.github/actions/version-pr@main
+              uses: HeroicLands/.github/actions/version-pr@d008506ab7a24fffd6ae96cf0e3306cd3fda4cab
               with:
                   token: ${{ secrets.RELEASE_BOT_TOKEN }}
                   # The repository's own npm script, which gets a shell, so a
@@ -929,7 +929,7 @@ jobs:
             # a package that builds no content index, pictures or Info manuals releases unchanged.
             - name: Create GitHub Release
               if: steps.decide.outputs.release == 'true'
-              uses: HeroicLands/.github/actions/github-release@797f648381288578bc28ba357bfe47a8368340e4
+              uses: HeroicLands/.github/actions/github-release@d008506ab7a24fffd6ae96cf0e3306cd3fda4cab
               with:
                   token: ${{ secrets.GH_RELEASE_TOKEN }}
                   tag: ${{ steps.decide.outputs.tag }}
@@ -969,7 +969,7 @@ jobs:
               if: steps.decide.outputs.release == 'true'
               continue-on-error: true
               timeout-minutes: 10
-              uses: HeroicLands/.github/actions/stamp-release-milestone@main
+              uses: HeroicLands/.github/actions/stamp-release-milestone@d008506ab7a24fffd6ae96cf0e3306cd3fda4cab
               with:
                   token: ${{ secrets.RELEASE_BOT_TOKEN }}
                   tag: ${{ steps.decide.outputs.tag }}
