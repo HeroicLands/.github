@@ -114,7 +114,7 @@ jobs:
             # false and the tag step runs.
             - name: Create or update the Version Packages PR
               id: changesets
-              uses: HeroicLands/.github/actions/version-pr@d008506ab7a24fffd6ae96cf0e3306cd3fda4cab
+              uses: HeroicLands/.github/actions/version-pr@5c79157703adb4e5b88d13d8e75cad0a821b0f20
               with:
                   token: ${{ secrets.RELEASE_BOT_TOKEN }}
                   version-script: changeset:version
@@ -125,7 +125,7 @@ jobs:
             - name: Tag the version commit
               id: tag
               if: steps.changesets.outputs['has-changesets'] == 'false'
-              uses: HeroicLands/.github/actions/release-tag@d008506ab7a24fffd6ae96cf0e3306cd3fda4cab
+              uses: HeroicLands/.github/actions/release-tag@5c79157703adb4e5b88d13d8e75cad0a821b0f20
 
             # Gives the release's pull requests, and the closed issues their
             # `Closes #N` lines name, the milestone `v<version>`, creating and
@@ -142,7 +142,7 @@ jobs:
               if: steps.tag.outputs.pushed == 'true'
               continue-on-error: true
               timeout-minutes: 10
-              uses: HeroicLands/.github/actions/stamp-release-milestone@d008506ab7a24fffd6ae96cf0e3306cd3fda4cab
+              uses: HeroicLands/.github/actions/stamp-release-milestone@5c79157703adb4e5b88d13d8e75cad0a821b0f20
               with:
                   token: ${{ secrets.RELEASE_BOT_TOKEN }}
                   tag: ${{ steps.tag.outputs.tag }}

@@ -45,7 +45,7 @@ const GITEA = ".gitea";
 const HOST = "'https://github.com'";
 
 /** The commit every shared action is pinned to. */
-const PIN = "d008506ab7a24fffd6ae96cf0e3306cd3fda4cab";
+const PIN = "5c79157703adb4e5b88d13d8e75cad0a821b0f20";
 
 /** The expression of a job `if`, without its `${{ }}` wrapper or surplus whitespace. */
 const expression = (value) =>

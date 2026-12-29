@@ -225,6 +225,50 @@ with:
 repository's owner. Without `report-assignee`, the report issue has no
 assignee.
 
+### Located warnings
+
+A command that prints located diagnostics, such as the `package-build` lint
+and link commands, opts in with `"diagnostics": "located"` on its report check.
+The runner then reads a line like this as a finding:
+
+```text
+content/Rules/Fire.md:3:5: warning: no note is named Torch [config.exception-unused]
+```
+
+The finding is `content/Rules/Fire.md:3:5: no note is named Torch
+[config.exception-unused]`. It keeps the path, the position, the message and the
+rule, so `config.exception-unmatched` and `config.exception-unused` reach the
+standing report like any other warning. The line and column are optional. A
+tool that knows no position prints the path alone, as in
+`content/Rules/Fire.md: warning: text`, and the finding keeps that path. A
+plain `warning:` line still counts.
+Every other line goes to the job log alone: a located `error:`, a stack trace,
+other output on stderr and a failed TAP assertion are not findings.
+
+A located check is interrupted when it does not run to the end. It is
+interrupted when it exits with any non-zero status, times out or is stopped by a
+signal, even after it printed findings. Its report section then starts with a
+`report check could not run:` finding, resolves nothing, and the reporter keeps
+the check's last whole list. A missing input, a setup that failed and a build
+that crashed therefore stay visible. They never turn into reference findings
+and never file an issue.
+
+A check that must fail the job when the build itself breaks stays a gate. A
+caller runs the build as a gate check and the reference pass as a located
+report check:
+
+```yaml
+with:
+    checks: |
+        [{ "name": "Build", "command": "npm run build:db" },
+         { "name": "Links", "command": "npm run --silent lint:content-links",
+           "kind": "report", "diagnostics": "located" }]
+```
+
+A repository opts in by adding `"kind": "report"` and `"diagnostics":
+"located"` to each reference command. A command that already prints `warning:`
+lines needs only `"kind": "report"`.
+
 ### The report issue
 
 The reporter keeps one standing issue for all of a repository's report checks.

@@ -22,6 +22,15 @@
  * the reporter treats its list as partial. The reporter keeps the findings in
  * one standing issue.
  *
+ * A report check may also carry `"diagnostics": "located"`, for a command that
+ * prints located diagnostics such as `path:3:5: warning: message [rule]`. The
+ * runner then reads each located warning as a finding that keeps the path,
+ * any position, the message and the rule, and it reads a plain `warning:` line
+ * as before. Any other line, a located error and a failed assertion included,
+ * is not a finding. A located check that exits non-zero, times out or is
+ * stopped did not run to the end, so it is interrupted even when it printed
+ * findings first.
+ *
  * Every command runs under `bash --noprofile --norc -eo pipefail -c`, the
  * shell a workflow `run:` step uses, in its own process group, so a timeout
  * stops the whole tree it started. Its output goes to the job log, inside a
@@ -71,10 +80,28 @@ const MAX_TAIL_LINE = 500;
 const KILL_GRACE_MS = 30_000;
 
 /** The fields a check entry may carry. */
-const FIELDS = new Set(["name", "command", "timeout-minutes", "working-directory", "kind"]);
+const FIELDS = new Set([
+    "name",
+    "command",
+    "timeout-minutes",
+    "working-directory",
+    "kind",
+    "diagnostics",
+]);
 
 /** The kinds of check: a gate fails the job, a report lists findings and never does. */
 export const KINDS = ["gate", "report"];
+
+/** The values of a check's `diagnostics` field. */
+export const DIAGNOSTICS = ["located"];
+
+/**
+ * A located warning diagnostic: `path: warning: text`,
+ * `path:line: warning: text` or `path:line:column: warning: text`, with the
+ * rule left inside the text. The path stands alone when the tool knows no
+ * position.
+ */
+const LOCATED_WARNING = /^(.+?(?::\d+(?::\d+)?)?):\s+warning:\s+(.+)$/;
 
 /** The prefix that marks a finding in a report check's output. */
 export const FINDING_PREFIX = "warning:";
@@ -152,12 +179,20 @@ export function parseChecks(text) {
         if (!KINDS.includes(kind)) {
             throw new ConfigError(`${where} (${name}): kind must be "gate" or "report"`);
         }
+        const diagnostics = entry.diagnostics ?? "";
+        if (diagnostics !== "" && !DIAGNOSTICS.includes(diagnostics)) {
+            throw new ConfigError(`${where} (${name}): diagnostics must be "located"`);
+        }
+        if (diagnostics && kind !== "report") {
+            throw new ConfigError(`${where} (${name}): diagnostics needs kind "report"`);
+        }
         return {
             name,
             command: entry.command,
             timeoutMinutes: minutes,
             workingDirectory: dir,
             kind,
+            ...(diagnostics ? { diagnostics } : {}),
         };
     });
 }
@@ -225,16 +260,29 @@ function safeLines(text, secrets) {
  * redacted first; then each finding is cut to a readable length, and a
  * repeated finding is kept once.
  *
+ * With `located` set, a located warning diagnostic is a finding too: its
+ * `path:line:column: warning: text` becomes the finding `path:line:column:
+ * text`, which keeps the path, the position, the message and the rule. The
+ * line and column are optional, so `path: warning: text` becomes
+ * `path: text`.
+ *
  * @param {string} text
  * @param {readonly string[]} secrets exact values to redact
+ * @param {boolean} [located] whether to read located warning diagnostics
  * @returns {{findings: string[], total: number}} the first findings kept, and how many there are
  */
-export function findingsOf(text, secrets) {
+export function findingsOf(text, secrets, located = false) {
     const seen = new Set();
     for (const line of safeLines(text, secrets)) {
         const trimmed = line.trimStart();
-        if (!trimmed.startsWith(FINDING_PREFIX)) continue;
-        let finding = trimmed.slice(FINDING_PREFIX.length).trim();
+        let finding;
+        if (trimmed.startsWith(FINDING_PREFIX)) {
+            finding = trimmed.slice(FINDING_PREFIX.length).trim();
+        } else {
+            const match = located ? trimmed.match(LOCATED_WARNING) : null;
+            if (!match) continue;
+            finding = `${match[1]}: ${match[2].trim()}`;
+        }
         if (!finding) continue;
         if (finding.length > MAX_FINDING) finding = `${finding.slice(0, MAX_FINDING)} [cut]`;
         seen.add(finding);
@@ -348,7 +396,13 @@ export function runCommand({ command, cwd, timeoutMinutes, log, env = process.en
             track?.(null);
             if (timedOut) file.write(`\nTimed out after ${timeoutMinutes} min.\n`);
             file.end(() =>
-                done({ exitCode, signal, timedOut, seconds: (Date.now() - started) / 1000, log }),
+                done({
+                    exitCode,
+                    signal,
+                    timedOut,
+                    seconds: (Date.now() - started) / 1000,
+                    log,
+                }),
             );
         };
         child.on("error", (err) => {
@@ -472,19 +526,22 @@ export async function runCheck(check, options) {
 /**
  * Why a report check's command did not run to the end, or `null` when it did.
  * A non-zero exit counts when it is 126 or 127, the shell's codes for a
- * command it cannot run, or when the command printed no finding.
+ * command it cannot run, or when the command printed no finding. With
+ * `strict` set, every non-zero exit counts, so a command that crashes after
+ * it printed findings is still interrupted.
  *
  * @param {Attempt} attempt
  * @param {number} total the findings the command printed
  * @param {string} text the command's output
  * @param {readonly string[]} secrets
+ * @param {boolean} [strict]
  * @returns {string | null}
  */
-export function notRunReason(attempt, total, text, secrets) {
+export function notRunReason(attempt, total, text, secrets, strict = false) {
     if (attempt.timedOut) return `timed out after ${formatDuration(attempt.seconds)}`;
     if (attempt.signal) return `stopped by signal ${attempt.signal}`;
     const code = attempt.exitCode;
-    if (code === 0 || (code !== 126 && code !== 127 && total > 0)) return null;
+    if (code === 0 || (!strict && code !== 126 && code !== 127 && total > 0)) return null;
     const last = tailOf(text, secrets, 1).trim();
     const words = total ? `exit ${code}` : `exit ${code} without a finding`;
     return last ? `${words}; the last line was: ${last}` : words;
@@ -543,8 +600,9 @@ export async function runReportCheck(check, options) {
     });
     print("::endgroup::");
     const text = readFileSync(log, "utf8");
-    const { findings, total } = findingsOf(text, options.secrets);
-    const reason = notRunReason(attempt, total, text, options.secrets);
+    const located = check.diagnostics === "located";
+    const { findings, total } = findingsOf(text, options.secrets, located);
+    const reason = notRunReason(attempt, total, text, options.secrets, located);
     const all = reason ? [`${NOT_RUN_PREFIX} ${reason}`, ...findings] : findings;
     const count = total + (reason ? 1 : 0);
     const outcome = `${count} ${count === 1 ? "finding" : "findings"}`;

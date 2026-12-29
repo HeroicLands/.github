@@ -94,7 +94,7 @@ jobs:
                   node-version: ${{ vars.CI_NODE_VERSION || '24' }}
 
             - name: Publish the snapshot
-              uses: HeroicLands/.github/actions/github-snapshot@d008506ab7a24fffd6ae96cf0e3306cd3fda4cab
+              uses: HeroicLands/.github/actions/github-snapshot@5c79157703adb4e5b88d13d8e75cad0a821b0f20
               with:
                   token: ${{ secrets.GH_PUSH_TOKEN }}
                   mode: ${{ inputs.mode }}

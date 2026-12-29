@@ -89,6 +89,23 @@ describe("the checks input", () => {
             () => parseChecks('[{"name": "Refs", "command": "x", "kind": "warn"}]'),
             /kind must be "gate" or "report"/,
         );
+        assert.equal(
+            parseChecks(
+                '[{"name": "Refs", "command": "x", "kind": "report", "diagnostics": "located"}]',
+            )[0].diagnostics,
+            "located",
+        );
+        assert.throws(
+            () => parseChecks('[{"name": "Refs", "command": "x", "diagnostics": "located"}]'),
+            /diagnostics needs kind "report"/,
+        );
+        assert.throws(
+            () =>
+                parseChecks(
+                    '[{"name": "Refs", "command": "x", "kind": "report", "diagnostics": "all"}]',
+                ),
+            /diagnostics must be "located"/,
+        );
     });
 
     test("an invalid list is refused with the entry named", () => {
@@ -246,7 +263,13 @@ describe("running the checks", () => {
     test("a check that runs past its timeout is stopped with its children", async () => {
         const started = Date.now();
         const { results } = await run(
-            [{ name: "Slow", command: "echo begun; sleep 30 & wait", "timeout-minutes": 0.005 }],
+            [
+                {
+                    name: "Slow",
+                    command: "echo begun; sleep 30 & wait",
+                    "timeout-minutes": 0.005,
+                },
+            ],
             { NIGHTLY_RETRY: "0" },
         );
         assert.ok(Date.now() - started < 20_000, "the command was not stopped");
@@ -284,7 +307,10 @@ describe("running the checks", () => {
                         'echo "token=${PACKAGE_BUILD_GITHUB_API_TOKEN:-none} retry=${NIGHTLY_RETRY:-none}"; exit 1',
                 },
             ],
-            { NIGHTLY_RETRY: "0", PACKAGE_BUILD_GITHUB_API_TOKEN: "ghp_" + "x".repeat(36) },
+            {
+                NIGHTLY_RETRY: "0",
+                PACKAGE_BUILD_GITHUB_API_TOKEN: "ghp_" + "x".repeat(36),
+            },
         );
         assert.match(output, /retry=none/);
         assert.match(output, /token=ghp_x{36}/, "the command did not receive the token");
@@ -365,7 +391,11 @@ describe("report checks", () => {
 
     test("a clean report check has no findings", async () => {
         const { results } = await run([
-            { name: "References", command: "echo all 40 notes resolve", kind: "report" },
+            {
+                name: "References",
+                command: "echo all 40 notes resolve",
+                kind: "report",
+            },
         ]);
         assert.deepEqual(results.checks[0].findings, []);
         assert.equal(results.checks[0].outcome, "0 findings");
@@ -375,7 +405,12 @@ describe("report checks", () => {
         const { results, failed } = await run([
             { name: "Missing", command: "no-such-command-here", kind: "report" },
             { name: "Crash", command: "echo boom >&2; exit 2", kind: "report" },
-            { name: "Nowhere", command: "true", kind: "report", "working-directory": "absent" },
+            {
+                name: "Nowhere",
+                command: "true",
+                kind: "report",
+                "working-directory": "absent",
+            },
             {
                 name: "Slow",
                 command: "echo 'warning: early'; sleep 30 & wait",
@@ -402,6 +437,73 @@ describe("report checks", () => {
         for (const entry of [missing, crash, nowhere, slow]) assert.equal(entry.interrupted, true);
     });
 
+    test("a located report check keeps the path, any position, message and rule", async () => {
+        const script = [
+            "echo 'content/A.md:3:5: warning: no note is named Torch [config.exception-unused]'",
+            "echo '  content/B.md:9: warning: unmatched exception [config.exception-unmatched]'",
+            "echo 'content/Rules/Fire Lore.md: warning: the name map is empty [config.name-map]'",
+            "echo 'warning: plain finding'",
+            "echo 'content/C.md:1:1: error: broken [x.error]'",
+            "echo 'not ok 3 - a failed assertion'",
+            "echo 'stderr noise' >&2",
+            "echo 'content/A.md:3:5: warning: no note is named Torch [config.exception-unused]'",
+        ].join("; ");
+        const { results, failed } = await run([
+            {
+                name: "Links",
+                command: script,
+                kind: "report",
+                diagnostics: "located",
+            },
+        ]);
+        assert.equal(failed, false);
+        assert.deepEqual(results.checks[0].findings, [
+            "content/A.md:3:5: no note is named Torch [config.exception-unused]",
+            "content/B.md:9: unmatched exception [config.exception-unmatched]",
+            "content/Rules/Fire Lore.md: the name map is empty [config.name-map]",
+            "plain finding",
+        ]);
+        assert.equal(results.checks[0].interrupted, false);
+    });
+
+    test("without the located opt-in, a located line is not a finding", async () => {
+        const { results } = await run([
+            {
+                name: "Links",
+                command: "echo 'a.md:1:1: warning: x [r.y]'",
+                kind: "report",
+            },
+        ]);
+        assert.deepEqual(results.checks[0].findings, []);
+    });
+
+    test("a located check that fails after findings is interrupted", async () => {
+        const { results, failed } = await run([
+            {
+                name: "Crash",
+                command: "echo 'a.md:1:1: warning: x [r.y]'; echo boom >&2; exit 1",
+                kind: "report",
+                diagnostics: "located",
+            },
+            {
+                name: "Missing",
+                command: "no-such-command-here",
+                kind: "report",
+                diagnostics: "located",
+            },
+        ]);
+        assert.equal(failed, false);
+        const [crash, missing] = results.checks;
+        assert.equal(crash.interrupted, true);
+        assert.equal(
+            crash.findings[0],
+            "report check could not run: exit 1; the last line was: boom",
+        );
+        assert.equal(crash.findings[1], "a.md:1:1: x [r.y]");
+        assert.equal(missing.interrupted, true);
+        assert.equal(crash.result, "report");
+    });
+
     test("a failing setup skips the report checks too", async () => {
         const { results } = await run([{ name: "References", command: "true", kind: "report" }], {
             NIGHTLY_SETUP: "exit 1",
@@ -418,7 +520,13 @@ test("the summary table lists check, result, duration and attempts", () => {
         checks: [
             { name: "Tests | all", result: "flaky", seconds: 1392, attempts: 2 },
             { name: "Fonts", result: "skipped", seconds: 0, attempts: 0 },
-            { name: "Refs", result: "report", outcome: "3 findings", seconds: 5, attempts: 1 },
+            {
+                name: "Refs",
+                result: "report",
+                outcome: "3 findings",
+                seconds: 5,
+                attempts: 1,
+            },
         ],
     });
     assert.equal(

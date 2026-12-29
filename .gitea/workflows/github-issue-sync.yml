@@ -67,7 +67,7 @@ jobs:
             # Exits 0 when the import failed, so the verdict step reports it.
             - name: Import GitHub issues to the forge
               id: sync
-              uses: HeroicLands/.github/actions/github-issue-sync@d008506ab7a24fffd6ae96cf0e3306cd3fda4cab
+              uses: HeroicLands/.github/actions/github-issue-sync@5c79157703adb4e5b88d13d8e75cad0a821b0f20
               with:
                   token: ${{ secrets.RELEASE_BOT_TOKEN }}
                   read-token: ${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}
@@ -75,7 +75,7 @@ jobs:
 
             - name: Close GitHub issues
               if: ${{ !cancelled() && steps.sync.outputs.changes != '' && steps.sync.outputs.changes != '0' }}
-              uses: HeroicLands/.github/actions/github-issue-close@d008506ab7a24fffd6ae96cf0e3306cd3fda4cab
+              uses: HeroicLands/.github/actions/github-issue-close@5c79157703adb4e5b88d13d8e75cad0a821b0f20
               with:
                   token: ${{ secrets.GH_ISSUES_BOT_TOKEN }}
                   plan: ${{ steps.sync.outputs.plan }}

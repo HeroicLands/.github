@@ -72,7 +72,7 @@ jobs:
 
             - name: Stamp the release milestones
               continue-on-error: true
-              uses: HeroicLands/.github/actions/stamp-release-milestone@d008506ab7a24fffd6ae96cf0e3306cd3fda4cab
+              uses: HeroicLands/.github/actions/stamp-release-milestone@5c79157703adb4e5b88d13d8e75cad0a821b0f20
               with:
                   token: ${{ secrets.RELEASE_BOT_TOKEN }}
                   tag: ${{ inputs.tag }}

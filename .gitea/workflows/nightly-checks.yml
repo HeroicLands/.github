@@ -25,7 +25,9 @@ on:
                     `"kind"`: `"gate"` (the default) fails the job and files
                     an issue, `"report"` lists the lines its command prints
                     that start with `warning:` in the standing report issue
-                    and never fails. The name keys the check's issue, so
+                    and never fails; a report check with `"diagnostics":
+                    "located"` also lists its `path:line:column: warning:`
+                    lines. The name keys the check's issue, so
                     renaming a check starts a new one.
                 required: true
                 type: string
@@ -135,7 +137,7 @@ jobs:
             # it fails only on a configuration it cannot run.
             - name: Run the nightly checks
               id: run
-              uses: HeroicLands/.github/actions/nightly-checks@d008506ab7a24fffd6ae96cf0e3306cd3fda4cab
+              uses: HeroicLands/.github/actions/nightly-checks@5c79157703adb4e5b88d13d8e75cad0a821b0f20
               with:
                   checks: ${{ inputs.checks }}
                   setup: ${{ inputs.setup }}
@@ -144,7 +146,7 @@ jobs:
 
             - name: Report the nightly checks
               if: ${{ !cancelled() }}
-              uses: HeroicLands/.github/actions/nightly-report@d008506ab7a24fffd6ae96cf0e3306cd3fda4cab
+              uses: HeroicLands/.github/actions/nightly-report@5c79157703adb4e5b88d13d8e75cad0a821b0f20
               with:
                   token: ${{ secrets.RELEASE_BOT_TOKEN }}
                   results: ${{ steps.run.outputs.results }}

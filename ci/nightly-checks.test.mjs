@@ -208,7 +208,7 @@ test("every documented checks list is valid JSON the runner accepts", async () =
     const lists = blocks.map((b) =>
         b.jobs ? Object.values(b.jobs)[0].with.checks : b.with.checks,
     );
-    assert.equal(lists.length, 5);
+    assert.equal(lists.length, 6);
     for (const list of lists) assert.ok(parseChecks(list).length >= 1);
 });
 

@@ -18,7 +18,10 @@ inputs:
     description: >-
       A JSON array of checks, each {"name", "command"} with an optional
       "timeout-minutes" (120 by default), "working-directory" (a path inside
-      the checkout) and "kind" ("gate" by default, or "report"). Names are
+      the checkout) and "kind" ("gate" by default, or "report") and, for a report check,
+      "diagnostics" ("located" also reads path: warning: lines, with an optional
+      line and column after the path).
+      Names are
       unique, and "Setup" is the setup command's.
     required: true
   setup:
