@@ -1125,9 +1125,9 @@ point.
 It can be enabled from the API, one call per repository:
 
 ```bash
-for r in sohl-thalorna sohl-kethira-basic \
-         harn-adventures harn-ensemble HarnMaster-3-FoundryVTT \
-         heroiclands-site package-build .github; do
+for r in thalorna hl-harn \
+         HarnMaster-3-FoundryVTT \
+         site package-build .github; do
   gh api --method PUT "repos/HeroicLands/$r/private-vulnerability-reporting"
 done
 ```
