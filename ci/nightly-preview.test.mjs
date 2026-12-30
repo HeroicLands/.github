@@ -162,7 +162,7 @@ test("the checks build pages, and with a CDN set the website pictures, with the 
                 name: "Website image build",
                 kind: "gate",
                 command:
-                    "npm run build:deps && node_modules/.bin/package-build website-images --out build/website-images",
+                    "node_modules/.bin/package-build website-images --check-environment --check-network && npm run build:deps && node_modules/.bin/package-build website-images --out build/website-images",
             },
         ],
     );

@@ -89,9 +89,14 @@ package-build the lockfile pins:
 
 - `Site preview build` runs `npm run build:deps` and
   `package-build site build --root preview.pupluppy.internal`.
-- `Website image build`, only with `cdn-set`, runs `npm run build:deps` and
+- `Website image build`, only with `cdn-set`, first runs
+  `package-build website-images --check-environment --check-network`. That
+  command checks that the runner's `python3`, `venv` module, pip and PyPI
+  access work for drawn image recipes, and reads no content. The nightly
+  check then runs `npm run build:deps` and
   `package-build website-images --out build/website-images`. The second
-  dependency fetch reads the download cache the first one filled.
+  dependency fetch reads the download cache the first one filled. The
+  environment check needs package-build 25.13.36 or later.
 
 When a check fails, `actions/nightly-report` files the issue
 `Nightly check failed: <repository>: <check>`, comments on it while the check

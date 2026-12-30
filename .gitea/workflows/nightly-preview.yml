@@ -86,13 +86,16 @@ jobs:
 
             # The image check fetches the dependencies itself, so it builds
             # whether or not the site check passed; the second fetch reads the cache.
+            # It first checks the runner's python3, venv, pip and PyPI access,
+            # which a drawn image recipe needs, so a missing piece fails before
+            # any picture renders.
             - name: Choose the checks
               id: checks
               env:
                   CDN_SET: ${{ inputs.cdn-set }}
               run: |
                   site='{"name": "Site preview build", "timeout-minutes": 180, "command": "npm run build:deps && node_modules/.bin/package-build site build --root preview.pupluppy.internal"}'
-                  images='{"name": "Website image build", "timeout-minutes": 45, "command": "npm run build:deps && node_modules/.bin/package-build website-images --out build/website-images"}'
+                  images='{"name": "Website image build", "timeout-minutes": 45, "command": "node_modules/.bin/package-build website-images --check-environment --check-network && npm run build:deps && node_modules/.bin/package-build website-images --out build/website-images"}'
                   if [ -n "$CDN_SET" ]; then
                       echo "checks=[$site, $images]" >> "$GITHUB_OUTPUT"
                   else

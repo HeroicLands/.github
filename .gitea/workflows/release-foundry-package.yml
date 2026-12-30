@@ -519,6 +519,13 @@ jobs:
               if: ${{ needs.decide.outputs.release == 'true' && needs.decide.outputs.books == 'true' && inputs.book-runner != '' }}
               run: npm ci
 
+            # A drawn image recipe builds a Python environment from PyPI, so the
+            # runner's python3, venv, pip and PyPI access are checked before the
+            # books render. The check reads no content.
+            - name: Check the recipe environment
+              if: ${{ needs.decide.outputs.release == 'true' && needs.decide.outputs.books == 'true' && inputs.book-runner != '' }}
+              run: npx --no-install package-build website-images --check-environment --check-network
+
             # The books are written beside the package archive, where the
             # release job looks for them. The script's name is data and
             # reaches the shell through the environment.
@@ -572,6 +579,13 @@ jobs:
             - name: Install website dependencies
               if: ${{ needs.decide.outputs.release == 'true' && inputs.website-images }}
               run: npm ci
+
+            # A drawn image recipe builds a Python environment from PyPI, so the
+            # runner's python3, venv, pip and PyPI access are checked before the
+            # pictures render. The check reads no content.
+            - name: Check the recipe environment
+              if: ${{ needs.decide.outputs.release == 'true' && inputs.website-images }}
+              run: npx --no-install package-build website-images --check-environment --check-network
 
             - name: Fetch website dependencies
               if: ${{ needs.decide.outputs.release == 'true' && inputs.website-images }}

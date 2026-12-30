@@ -425,7 +425,7 @@ jobs:
 | --- | --- | --- |
 | `package-kind` | — | `system` or `module`; selects `build/dist/<kind>.zip` and `.json` |
 | `build-script` | `build:noci` | the npm script that builds and verifies the tree |
-| `website-images` | `false` | build and attach the website image ZIP and checksum in a separate job; requires package-build with `release --no-website-images` support |
+| `website-images` | `false` | build and attach the website image ZIP and checksum in a separate job; requires package-build 25.13.36 or later, with `release --no-website-images` and `website-images --check-environment` |
 | `post-release-script` | `""` | an npm script run after the Release, same job, built tree intact |
 | `github-release-mode` | `mirrored` | how the tag reaches GitHub: `mirrored` waits for the push mirror; `snapshot` waits for the repository's `github-snapshot.yml` run (see [GitHub snapshots](docs/github-snapshot.md)) |
 | `node-version` | `CI_NODE_VERSION`, or `24` when unset | explicit caller overrides take precedence |
@@ -742,7 +742,11 @@ The release sequence:
    job; a caller opts in with `book-runner: book`, the runner whose image
    carries Typst. The job runs
    `package-build pdf --out build/dist --book-version <version>` after
-   `npm run build:deps`; `book-script` names an npm script to run in its place
+   `npm run build:deps`. Before the build, the job runs
+   `package-build website-images --check-environment --check-network`, which
+   checks that the runner's `python3`, `venv` module, pip and PyPI access work
+   for drawn image recipes. The check needs package-build 25.13.36 or
+   later. `book-script` names an npm script to run in its place
    when the books need more first. It is called with the same `--out` and
    `--book-version`, so it should end in `package-build pdf`. A package with no
    books, or a caller that names no runner, passes through the job without
@@ -750,6 +754,7 @@ The release sequence:
 4. **Build and package.** The same two npm scripts and the same asset guard.
    With `website-images: true`, a separate job without publication credentials
    runs `package-build website-images` and hands its output to the release job.
+   The job first runs the same recipe environment check as the book job.
    The website job receives only the read-only GitHub API token. The package's
    `build:deps` script must prepare any interpreter needed by its image recipes.
    The package's `build:pack-release` script must pass `--no-website-images`

@@ -791,6 +791,14 @@ describe("release-foundry-package.yml: the book job", () => {
         assert.equal(pack.env.BOOKS_PREBUILT, "${{ needs.decide.outputs.books == 'true' }}");
     });
 
+    test("the book job checks the recipe environment after installing and before building the books", () => {
+        const names = gitea.jobs.book.steps.map((s) => s.name);
+        const check = names.indexOf("Check the recipe environment");
+        assert.ok(check > names.indexOf("Install dependencies"));
+        assert.ok(check < names.indexOf("Build the books"));
+        assert.equal(gitea.jobs.book.steps[check].run, "npx --no-install package-build website-images --check-environment --check-network");
+    });
+
     test("the books travel as one artifact, uploaded by the book job and downloaded by the release", () => {
         const up = gitea.jobs.book.steps.find((s) => /actions\/upload-artifact@/.test(s.uses ?? ""));
         const down = all.get("Fetch the books");
@@ -822,6 +830,12 @@ test("release: website images use only the read-only API token and are required 
         assert.equal(steps.get(name).env.PACKAGE_BUILD_GITHUB_API_TOKEN, "${{ secrets.PACKAGE_BUILD_GITHUB_API_TOKEN }}");
     }
     assert.match(steps.get("Build website images").run, /npx --no-install package-build website-images --out build\/website-images/);
+    const names = website.steps.map((s) => s.name);
+    const check = names.indexOf("Check the recipe environment");
+    assert.ok(check > names.indexOf("Install website dependencies"));
+    assert.ok(check < names.indexOf("Build website images"));
+    assert.equal(steps.get("Check the recipe environment").run, "npx --no-install package-build website-images --check-environment --check-network");
+    assert.equal(steps.get("Check the recipe environment").if, "${{ needs.decide.outputs.release == 'true' && inputs.website-images }}");
     assert.equal(steps.get("Hand over website images").with["if-no-files-found"], "error");
     const release = stepsByName(workflow, "release");
     assert.equal(release.get("Fetch website images").with.path, "build/website-images");
