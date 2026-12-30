@@ -1064,6 +1064,9 @@ repository that maintains a local copy. If a repository has
 keep the plain issue form available; preserve its repository-specific contact
 links.
 
+[Broken-link form in local templates](docs/broken-link-form.md) lists the
+repositories that need the copy and the two changes each one takes.
+
 ## `SECURITY.md`
 
 The organisation's default security policy, inherited by every repository that
