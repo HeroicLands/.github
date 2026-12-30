@@ -59,14 +59,14 @@ Pacific time moves one hour forward in summer while UTC stays fixed. A start
 between 08:00 and 10:00 UTC therefore falls inside the window in both seasons,
 and a check of up to an hour still ends by 11:00 UTC.
 
-Each repository starts at its own time, 30 minutes apart, so the queue on the
-nightly runner stays short:
+Each repository starts at its own time. The spacing is the repository's expected
+run time plus a 30-minute gap, so the queue on the nightly runner stays short:
 
 | Repository    | Cron         | Start, UTC |
 | ------------- | ------------ | ---------- |
-| fonts         | `15 8 * * *` | 08:15      |
-| thalorna      | `45 8 * * *` | 08:45      |
-| package-build | `15 9 * * *` | 09:15      |
+| package-build | `0 8 * * *`  | 08:00      |
+| fonts         | `55 8 * * *` | 08:55      |
+| thalorna      | `50 9 * * *` | 09:50      |
 
 The nightly runner runs one job at a time, so a job that starts while another
 runs waits for it. The waits do not change the order.
@@ -320,16 +320,16 @@ names the setup and the checks its caller passes.
 ### package-build
 
 The check is the whole test suite, `npm test`. The book, map and manual tests
-need Typst, GraphViz, and Texinfo with TeX. The pull-request job installs them
-in three steps before its tests. Each of those steps installs its tool only when
-the runner lacks it. The nightly setup runs `npm ci` and then the `run:` bodies
-of those three steps, unchanged and in the same order.
+need Typst, GraphViz, and Texinfo with TeX. The caller's setup runs `npm ci` and
+then `node ci/benchmark-prerequisites.mjs`. That helper runs the install steps
+of the Build & Test workflow, so both jobs test against the same tools. Each
+step installs its tool only when the runner lacks it.
 
 ```yaml
 with:
     setup: |
         npm ci
-        # The run: bodies of the Typst, GraphViz and Texinfo steps follow.
+        node ci/benchmark-prerequisites.mjs
     checks: |
         [{ "name": "Tests", "command": "npm test", "timeout-minutes": 60 }]
 ```
