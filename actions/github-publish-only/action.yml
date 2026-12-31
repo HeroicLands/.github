@@ -1,0 +1,33 @@
+name: GitHub workflows only publish
+description: >-
+  Fail when a GitHub workflow does more than publish. Every file under
+  .github/workflows/ is held to the repository's allowlist: its job ids, its
+  triggers, the actions its steps use and the command lines they run. No
+  allowlist admits a pull request trigger or a test, lint or check. Tests,
+  lints and checks run on Gitea. Reports; never edits.
+
+inputs:
+  allowlist:
+    description: >-
+      The allowlist file, relative to the checkout root. A repository without
+      one allows no GitHub workflow.
+    required: false
+    default: .gitea/github-publish-only.json
+  workflows:
+    description: The GitHub workflow directory, relative to the checkout root.
+    required: false
+    default: .github/workflows
+
+runs:
+  using: composite
+  steps:
+    - name: Install the action's own dependency
+      shell: bash
+      run: npm ci --prefix "$GITHUB_ACTION_PATH" --ignore-scripts --no-audit --no-fund --silent
+
+    - name: Hold the GitHub workflows to the allowlist
+      shell: bash
+      env:
+        PUBLISH_ONLY_ALLOWLIST: ${{ inputs.allowlist }}
+        PUBLISH_ONLY_WORKFLOWS: ${{ inputs.workflows }}
+      run: node "$GITHUB_ACTION_PATH/github-publish-only.mjs"

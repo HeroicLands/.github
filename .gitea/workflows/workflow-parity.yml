@@ -45,6 +45,8 @@ jobs:
             - run: npm ci --prefix ci
             # The CDN tests run the pinned publisher on a fixture ZIP.
             - run: npm ci --ignore-scripts --no-audit --no-fund --prefix actions/cdn-publisher
+            # The publish-only guard's tests parse workflows with its own locked dependency.
+            - run: npm ci --ignore-scripts --no-audit --no-fund --prefix actions/github-publish-only
             - run: sh ci/githooks.test.sh
             - run: node --test ci/*.test.mjs
             - run: node --test actions/*/*.test.mjs

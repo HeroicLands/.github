@@ -19,6 +19,9 @@ jobs:
       - uses: ./actions/no-attribution
         with:
           token: ${{ github.token }}
+      # GitHub workflows only publish. This required job holds them to the
+      # allowlist, so a test, lint or check added on GitHub blocks the merge.
+      - uses: ./actions/github-publish-only
 
   action-tests:
     name: Attribution action tests

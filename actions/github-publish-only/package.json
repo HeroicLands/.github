@@ -1,0 +1,10 @@
+{
+  "name": "@heroiclands/github-publish-only-action",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Dependency manifest for the GitHub publish-only composite action. Not published. The action installs it at run time so the script can parse workflows.",
+  "dependencies": {
+    "yaml": "^2.8.1"
+  }
+}

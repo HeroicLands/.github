@@ -1,0 +1,11 @@
+{
+  "workflows": {
+    "release.yml": {
+      "jobs": ["publish"],
+      "triggers": { "push": { "tags": ["v*"] } }
+    }
+  },
+  "uses": ["actions/checkout", "actions/setup-node"],
+  "npmRunScripts": ["prepack"],
+  "commands": ["npm ci", "npm run prepack", "npm publish --provenance"]
+}

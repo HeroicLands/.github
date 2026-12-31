@@ -118,6 +118,77 @@ sh ci/githooks.test.sh
 node --test ci/githooks.test.mjs
 ```
 
+## `actions/github-publish-only`
+
+GitHub is a push mirror, and its workflows only publish. A GitHub workflow
+publishes to npm with provenance, creates a GitHub Release or publishes a
+deploy. Tests, lints and checks run on Gitea. The `github-publish-only` action
+fails a pull request whose GitHub workflows do anything else.
+
+The action is an allowlist, not a list of bad patterns. Each repository keeps
+its allowlist in `.gitea/github-publish-only.json`:
+
+```json
+{
+  "workflows": {
+    "release.yml": {
+      "jobs": ["publish"],
+      "triggers": { "push": { "tags": ["v*"] } }
+    }
+  },
+  "uses": ["actions/checkout", "actions/setup-node"],
+  "npmRunScripts": [],
+  "commands": ["npm ci", "npm publish --provenance"]
+}
+```
+
+- `workflows` names every file under `.github/workflows/`. Each entry gives the
+  file's exact job ids and its exact `on:` triggers.
+- `uses` names the actions a step or a job may call, without the ref. Every
+  ref is a full commit SHA.
+- `npmRunScripts` names the scripts `npm run` may run.
+- `commands` lists every command line a `run:` block may hold. A line is
+  compared exactly as the shell sees it: continuation lines are joined, and
+  blank and comment lines are dropped.
+
+A workflow file, job, trigger, action, npm script or command line the
+allowlist does not name is a finding. A repository with no allowlist file
+allows no GitHub workflow, so it passes while `.github/workflows/` is empty.
+
+Some rules hold whatever the allowlist says, and an allowlist that breaks one
+is itself a finding:
+
+- A workflow runs only on a push of tags or by hand (`workflow_dispatch`).
+  No `pull_request` trigger, and no push to a branch.
+- No job id, job name, npm script or command line names a test, lint, check,
+  type check or coverage tool, or runs `npx`.
+- Every `npm publish` carries `--provenance`.
+- A job has no `strategy`, `services` or `container`, and a step's shell is
+  bash or sh.
+
+The action runs in a repository's **No AI attribution** job, which every
+repository requires, so a finding blocks the merge:
+
+```yaml
+jobs:
+  no-attribution:
+    name: No AI attribution
+    runs-on: light
+    steps:
+      - uses: actions/checkout@v4
+      - uses: HeroicLands/.github/actions/no-attribution@main
+        with:
+          token: ${{ github.token }}
+      - uses: HeroicLands/.github/actions/github-publish-only@main
+```
+
+The inputs `allowlist` and `workflows` name other paths. Run the tests with:
+
+```sh
+npm ci --ignore-scripts --prefix actions/github-publish-only
+node --test actions/github-publish-only/github-publish-only.test.mjs
+```
+
 ## `.gitea/workflows/deploy-package-site.yml`
 
 Its job runs only on Gitea, and only for a repository whose variable
