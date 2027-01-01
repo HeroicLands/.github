@@ -1772,8 +1772,8 @@ with the same environment the action and the runner set. `GITHUB_SERVER_URL`
 is required: without it the script cannot tell the forge and writes nothing.
 
 ```bash
-GITHUB_SERVER_URL=https://git.pupluppy.org \
-GITHUB_API_URL=https://git.pupluppy.org/api/v1 \
+GITHUB_SERVER_URL=https://git.pupluppy.internal \
+GITHUB_API_URL=https://git.pupluppy.internal/api/v1 \
 STAMP_REPOSITORY=HeroicLands/package-build \
 STAMP_TAG=v1.4.2 STAMP_DRY_RUN=true STAMP_TOKEN="$TOKEN" \
   node path/to/.github/actions/stamp-release-milestone/stamp-release-milestone.mjs

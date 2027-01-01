@@ -13,7 +13,7 @@
 // within their declared ranges. A new push dismisses an approval, so a review counts only
 // when it names the pull request's current head commit.
 //
-// Environment: FORGE_API (default https://git.pupluppy.org/api/v1),
+// Environment: FORGE_API (default https://git.pupluppy.internal/api/v1),
 // RELEASE_BOT_TOKEN, ORG (default HeroicLands).
 
 import { isEntryPoint } from "../actions/lib/entry.mjs";
@@ -51,7 +51,7 @@ export function needingApproval(entries) {
 }
 
 async function main() {
-    const api = (process.env.FORGE_API ?? "https://git.pupluppy.org/api/v1").replace(/\/$/, "");
+    const api = (process.env.FORGE_API ?? "https://git.pupluppy.internal/api/v1").replace(/\/$/, "");
     const org = process.env.ORG ?? "HeroicLands";
     const token = process.env.RELEASE_BOT_TOKEN;
     if (!token) throw new Error("RELEASE_BOT_TOKEN is not set");

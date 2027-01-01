@@ -202,7 +202,7 @@ export async function currentMain(repository, token, { fetchImpl = fetch, signal
     let response;
     try {
         response = await fetchImpl(
-            `https://git.pupluppy.org/api/v1/repos/${repository}/branches/main`,
+            `https://git.pupluppy.internal/api/v1/repos/${repository}/branches/main`,
             {
                 headers: { Authorization: `token ${token}` },
                 redirect: "error",
@@ -248,7 +248,7 @@ export async function isCommitAncestor(
     let response;
     try {
         response = await fetchImpl(
-            `https://git.pupluppy.org/api/v1/repos/${repository}/compare/${descendant}..${ancestor}?verification=false&files=false`,
+            `https://git.pupluppy.internal/api/v1/repos/${repository}/compare/${descendant}..${ancestor}?verification=false&files=false`,
             {
                 headers: {
                     Authorization: `token ${token}`,

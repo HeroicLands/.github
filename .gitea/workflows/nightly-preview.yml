@@ -188,7 +188,7 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
               with:
                   repository: HeroicLands/.github
-                  github-server-url: https://git.pupluppy.org
+                  github-server-url: https://git.pupluppy.internal
                   # Advance with the pins in deploy-internal-site.yml and publish-package-cdn.yml.
                   ref: helper-v2
                   path: trusted-deploy

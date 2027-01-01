@@ -259,7 +259,7 @@ test("only a GitHub repository URL is accepted, in the shapes package.json write
         assert.deepEqual(githubRepository({ url }), { owner: OWNER, repo: REPO, url: SITE });
     }
     assert.deepEqual(githubRepository(SITE), { owner: OWNER, repo: REPO, url: SITE });
-    for (const url of ["https://git.pupluppy.org/HeroicLands/scratch-release", "git@github.com:HeroicLands/x.git", "https://github.com/HeroicLands", ""]) {
+    for (const url of ["https://git.pupluppy.internal/HeroicLands/scratch-release", "git@github.com:HeroicLands/x.git", "https://github.com/HeroicLands", ""]) {
         assert.throws(() => githubRepository({ url }), /not https:\/\/github\.com\/<owner>\/<repo>/);
     }
 });
@@ -501,7 +501,7 @@ test("inputs that cannot be right stop the run before any request", async () => 
         [{}, { RELEASE_PRERELEASE: "yes" }, /^prerelease: error: must be the literal true or false, not "yes"/m],
         [{}, { RELEASE_TOKEN: "" }, /^token: error: no token supplied/m],
         [{}, { RELEASE_FILES: "build/dist/*.pdf" }, /^files: error: no file matches/m],
-        [{ repository: "https://git.pupluppy.org/HeroicLands/scratch-release" }, {}, /^package\.json: error: repository\.url is "https:\/\/git\.pupluppy\.org\/HeroicLands\/scratch-release", not https:\/\/github\.com/m],
+        [{ repository: "https://git.pupluppy.internal/HeroicLands/scratch-release" }, {}, /^package\.json: error: repository\.url is "https:\/\/git\.pupluppy\.internal\/HeroicLands\/scratch-release", not https:\/\/github\.com/m],
         [{ module: manifest({ download: `${SITE}/releases/download/v0.0.9/module.zip` }) }, {}, /^build\/dist\/module\.json: error: download is .*v0\.0\.9.*Installed copies would not reach this release/m],
         [{ notes: "x".repeat(125001) }, {}, /^build\/release-notes\.md: error: is 125001 characters; a GitHub release body holds at most 125000/m],
         [{}, { RELEASE_TAG: "v9.9.9" }, /^tag: error: v9\.9\.9 is not a tag in this checkout|version is "0\.1\.0", but the tag is v9\.9\.9/m],

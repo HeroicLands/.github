@@ -15,7 +15,7 @@ const { $schema, description, ...settings } = preset;
 module.exports = {
   ...settings,
   platform: "gitea",
-  endpoint: "https://git.pupluppy.org/api/v1/",
+  endpoint: "https://git.pupluppy.internal/api/v1/",
   gitAuthor: "renovate <renovate@heroiclands.org>",
   autodiscover: true,
   autodiscoverFilter: ["HeroicLands/*"],
