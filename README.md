@@ -2023,3 +2023,18 @@ with the caller's own full name, and must carry the exact name
 writes nothing internal. See the
 [publishing guide](docs/internal-site-publishing.md) for caller inputs, the
 artifact/receipt format, credential setup and scoped developer checks.
+
+## `actions/gitea-release`
+
+This action stages selected release assets on Gitea and returns paths containing
+verified copies of the uploaded bytes. It checks that the local and remote tag
+name the checkout commit. It creates a draft release with the supplied channel
+and release notes, uploads missing assets, reads every asset back and publishes
+the release. An existing asset must match the selected file. A published release
+must contain exactly the selected assets; a mismatch fails without editing it.
+A draft with matching assets can resume an interrupted upload.
+
+The action takes `token`, `tag`, `prerelease`, `files`, and an optional
+`body-path`. The token needs repository write access. `files` is a
+newline-separated list of file patterns. The `files` output lists the verified
+copies under `build/gitea-release` for a subsequent release publisher.

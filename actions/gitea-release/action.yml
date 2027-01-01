@@ -1,0 +1,39 @@
+# This file is part of HeroicLands.
+# Copyright (c) 2027 Tom Rodriguez ("Toasty") — <toasty@heroiclands.org>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Stage a Gitea release
+description: Stage and verify release assets for a GitHub mirror.
+inputs:
+  token:
+    description: Gitea repository write token.
+    required: true
+  tag:
+    description: The release tag.
+    required: true
+  prerelease:
+    description: The literal true or false.
+    required: true
+  body-path:
+    description: File containing release notes.
+    required: false
+  files:
+    description: Newline-separated asset patterns.
+    required: true
+outputs:
+  files:
+    description: Paths of the verified downloaded assets.
+    value: ${{ steps.stage.outputs.files }}
+runs:
+  using: composite
+  steps:
+    - name: Stage and verify assets
+      id: stage
+      shell: bash
+      env:
+        STAGE_TOKEN: ${{ inputs.token }}
+        STAGE_TAG: ${{ inputs.tag }}
+        STAGE_PRERELEASE: ${{ inputs.prerelease }}
+        STAGE_FILES: ${{ inputs.files }}
+        STAGE_BODY_PATH: ${{ inputs.body-path }}
+      run: node "$GITHUB_ACTION_PATH/gitea-release.mjs"
