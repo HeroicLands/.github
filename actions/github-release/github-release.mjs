@@ -198,7 +198,7 @@ export function assetDifferences(files, assets, { requireDigest = false } = {}) 
         if (!asset) out.push(`${file.name} is missing`);
         else if (asset.state && asset.state !== "uploaded") out.push(`${file.name} is ${asset.state}, not uploaded`);
         else if (asset.size !== file.size) out.push(`${file.name} is ${asset.size} bytes, not ${file.size}`);
-        else if (requireDigest && !asset.digest) out.push(`${file.name} has no SHA-256 digest; artifact bytes cannot be verified`);
+        else if (requireDigest && !asset.digest) out.push(`${file.name} has no SHA-256 digest; release bytes cannot be verified`);
         else if (file.digest && asset.digest && asset.digest !== file.digest) out.push(`${file.name} has digest ${asset.digest}, not ${file.digest}`);
     }
     for (const asset of assets) if (!wanted.has(asset.name)) out.push(`${asset.name} is not one of this release's files`);
@@ -548,6 +548,7 @@ function settings(env) {
         prerelease,
         makeLatest,
         files: env.RELEASE_FILES ?? "",
+        requireAssetDigests: bool("require-asset-digests", env.RELEASE_REQUIRE_ASSET_DIGESTS || "false"),
         waitSeconds: seconds("wait-seconds", env.RELEASE_WAIT_SECONDS, 900),
         pollSeconds: seconds("poll-seconds", env.RELEASE_POLL_SECONDS, 15),
         apiUrl: trim(env.RELEASE_API_URL, "https://api.github.com"),
@@ -618,7 +619,7 @@ export async function main(env = process.env) {
     if (published.status === 200 && published.body?.draft === false) {
         const release = published.body;
         const assets = await api.list(`/repos/${owner}/${repo}/releases/${release.id}/assets`);
-        const differences = assetDifferences(files, assets, { requireDigest: s.targetMode === "artifact" });
+        const differences = assetDifferences(files, assets, { requireDigest: s.targetMode === "artifact" || s.requireAssetDigests });
         if (release.prerelease !== s.prerelease) {
             differences.push(`it is ${release.prerelease ? "" : "not "}a prerelease, and prerelease is ${s.prerelease}`);
         }
@@ -674,7 +675,7 @@ export async function main(env = process.env) {
     }
 
     const uploaded = await api.list(`/repos/${owner}/${repo}/releases/${release.id}/assets`);
-    const differences = assetDifferences(files, uploaded, { requireDigest: s.targetMode === "artifact" });
+    const differences = assetDifferences(files, uploaded, { requireDigest: s.targetMode === "artifact" || s.requireAssetDigests });
     if (differences.length) {
         throw new Finding(
             `repos/${owner}/${repo}/releases/${release.id}/assets`,

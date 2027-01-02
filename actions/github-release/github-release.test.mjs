@@ -498,6 +498,7 @@ test("a prerelease is published without Latest, and is not served as Latest", as
 test("inputs that cannot be right stop the run before any request", async () => {
     const cases = [
         [{}, { RELEASE_PRERELEASE: "true", RELEASE_MAKE_LATEST: "true" }, /^make-latest: error: is true for a prerelease/m],
+        [{}, { RELEASE_REQUIRE_ASSET_DIGESTS: "yes" }, /^require-asset-digests: error: must be the literal true or false, not "yes"/m],
         [{}, { RELEASE_PRERELEASE: "yes" }, /^prerelease: error: must be the literal true or false, not "yes"/m],
         [{}, { RELEASE_TOKEN: "" }, /^token: error: no token supplied/m],
         [{}, { RELEASE_FILES: "build/dist/*.pdf" }, /^files: error: no file matches/m],
@@ -787,6 +788,42 @@ test("mirrored callers retain optional globs and the legacy missing-digest behav
     assert.equal(out.status, 0, out.stderr);
     assert.ok(!fake.requests.some((r) => r.path.includes("/compare/") || r.path.includes("/git/commits/")));
 });
+
+for (const mode of ["mirrored", "snapshot"]) {
+    for (const published of [false, true]) {
+        test(`${mode} requires matching GitHub digests when opted in ${published ? "on retry" : "after upload"}`, async () => {
+            const c = checkout();
+            const fake = await github({
+                ref: { sha: c.commit }, trees: { [c.commit]: c.tree }, missingDigest: true,
+                ...(published ? { latest: TAG, releases: [{ id: 42, tag_name: TAG, draft: false, assets: built(c) }] } : {}),
+            });
+            const out = await run(c.dir, fake, { RELEASE_TARGET_MODE: mode, RELEASE_REQUIRE_ASSET_DIGESTS: "true" });
+            assert.equal(out.status, 1);
+            assert.match(out.stderr, /has no SHA-256 digest/);
+            if (published) assert.deepEqual(fake.writes(), []);
+            else assert.ok(fake.releases[0].draft && !fake.writes().some((r) => r.json?.draft === false));
+        });
+    }
+    test(`${mode} refuses changed published bytes when opted in`, async () => {
+        const c = checkout();
+        const assets = built(c);
+        assets[0] = { name: "module.zip", bytes: Buffer.alloc(4096, 8) };
+        const fake = await github({ ref: { sha: c.commit }, trees: { [c.commit]: c.tree }, latest: TAG,
+            releases: [{ id: 42, tag_name: TAG, draft: false, assets }] });
+        const out = await run(c.dir, fake, { RELEASE_TARGET_MODE: mode, RELEASE_REQUIRE_ASSET_DIGESTS: "true" });
+        assert.equal(out.status, 1);
+        assert.match(out.stderr, /module\.zip has digest sha256:[0-9a-f]+, not sha256:/);
+        assert.deepEqual(fake.writes(), []);
+    });
+    test(`${mode} accepts matching GitHub digests when opted in`, async () => {
+        const c = checkout();
+        const fake = await github({ ref: { sha: c.commit }, trees: { [c.commit]: c.tree } });
+        const out = await run(c.dir, fake, { RELEASE_TARGET_MODE: mode, RELEASE_REQUIRE_ASSET_DIGESTS: "true" });
+        assert.equal(out.status, 0, out.stderr);
+        const repeat = await run(c.dir, fake, { RELEASE_TARGET_MODE: mode, RELEASE_REQUIRE_ASSET_DIGESTS: "true" });
+        assert.equal(repeat.status, 0, repeat.stderr);
+    });
+}
 
 const SNAPSHOT_COMMIT = "5".repeat(40);
 const snapshotMode = { RELEASE_TARGET_MODE: "snapshot" };

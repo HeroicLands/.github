@@ -64,6 +64,10 @@ inputs:
       exact same-name .sha256 companion with a verified digest. Other asset
       types are allowed. No file at all is an error in every mode.
     required: true
+  require-asset-digests:
+    description: Require GitHub SHA-256 digests matching every release file.
+    required: false
+    default: "false"
   wait-seconds:
     description: >-
       How long to wait for the tag on GitHub: for mirror delivery, for the
@@ -111,6 +115,7 @@ runs:
         RELEASE_PRERELEASE: ${{ inputs.prerelease }}
         RELEASE_MAKE_LATEST: ${{ inputs.make-latest }}
         RELEASE_FILES: ${{ inputs.files }}
+        RELEASE_REQUIRE_ASSET_DIGESTS: ${{ inputs.require-asset-digests }}
         RELEASE_WAIT_SECONDS: ${{ inputs.wait-seconds }}
         RELEASE_POLL_SECONDS: ${{ inputs.poll-seconds }}
         RELEASE_API_URL: ${{ inputs.api-url }}

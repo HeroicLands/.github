@@ -1835,6 +1835,7 @@ transferring git objects or source history.
 | `prerelease` | — | the literal `true` or `false` |
 | `make-latest` | — | the literal `true` or `false`; `true` with `prerelease: true` is refused |
 | `files` | — | newline-separated globs; mirrored and snapshot modes permit unmatched globs, artifact mode requires every pattern to match and complete ZIP/checksum pairs |
+| `require-asset-digests` | `false` | require GitHub SHA-256 digests matching every file before publication and on retries; artifact mode always requires them |
 | `wait-seconds` | `900` | how long to wait for the tag on GitHub: for mirror delivery, for the snapshot job's push, or after artifact tag creation |
 | `poll-seconds` | `15` | the pause between checks for the tag, and for Latest |
 | `api-url` | `https://api.github.com` | |
